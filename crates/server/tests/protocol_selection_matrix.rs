@@ -42,6 +42,27 @@ async fn source(
         return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":{"message":"synthetic source unavailable","type":"server_error"}}))).into_response();
     }
     let responses = uri.path().ends_with("responses");
+    if responses && v["provider_custom_tool_only"] == true {
+        let call = json!({
+            "id": "ctc_matrix", "type": "custom_tool_call",
+            "call_id": "call_matrix", "name": "record_note", "input": "synthetic note",
+        });
+        let data = [
+            json!({"type":"response.output_item.added","output_index":0,"item":{
+                "id":"ctc_matrix","type":"custom_tool_call","call_id":"call_matrix","name":"record_note","input":""
+            }}),
+            json!({"type":"response.custom_tool_call_input.delta","item_id":"ctc_matrix","output_index":0,"delta":"synthetic note"}),
+            json!({"type":"response.output_item.done","output_index":0,"item":call}),
+            json!({"type":"response.completed","response":{
+                "id":"resp_matrix","object":"response","status":"completed","model":"upstream",
+                "output":[call],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}
+            }}),
+        ]
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect::<String>();
+        return ([("content-type", "text/event-stream")], Body::from(data)).into_response();
+    }
     let mut value = if responses {
         json!({"id":"resp_matrix","object":"response","status":"completed","model":"upstream","output":[{"id":"msg_matrix","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"matrix answer","annotations":[]}]}],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}})
     } else {
@@ -178,6 +199,19 @@ fn body(p: Protocol, stream: bool) -> Value {
         json!({"model":"matrix","input":"hello","max_output_tokens":16,"stream":stream})
     }
 }
+#[tokio::test]
+async fn native_responses_stream_accepts_custom_tool_only_output() {
+    let f = Fixture::new(vec![Protocol::Responses], false).await;
+    let mut request = body(Protocol::Responses, true);
+    request["provider_custom_tool_only"] = json!(true);
+    let (code, text) = f.call(Protocol::Responses, request).await;
+    assert_eq!(code, 200, "{text}");
+    assert!(text.contains("response.custom_tool_call_input.delta"));
+    assert!(text.contains("synthetic note"));
+    assert!(text.contains("response.completed"));
+    assert_eq!(f.seen.seen.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn chat_only_consumer_keeps_chat_native_for_chat_only_or_dual_upstream() {
     for native in [

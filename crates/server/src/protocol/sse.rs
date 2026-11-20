@@ -151,6 +151,13 @@ fn payload(v: &Value) -> bool {
         _ => false,
     }
 }
+fn custom_tool_payload(item: &Value) -> bool {
+    item["type"] == "custom_tool_call"
+        && nonempty(&item["call_id"])
+        && nonempty(&item["name"])
+        && item["input"].is_string()
+}
+
 fn kind<'a>(frame: &'a Frame, v: &'a Value) -> &'a str {
     v.get("type")
         .and_then(Value::as_str)
@@ -324,6 +331,14 @@ impl Observer {
                 self.meaningful |= v["response"]["output"]
                     .as_array()
                     .is_some_and(|a| a.iter().any(payload));
+                // The added event can carry a placeholder with empty input.
+                // Wait for the finalized item or the completed response snapshot.
+                self.meaningful |= (event == "response.output_item.done"
+                    && v.get("item").is_some_and(custom_tool_payload))
+                    || ((event == "response.completed" || v["response"]["status"] == "completed")
+                        && v["response"]["output"]
+                            .as_array()
+                            .is_some_and(|items| items.iter().any(custom_tool_payload)));
                 let output_limited = event == "response.incomplete"
                     && v["response"]["status"] == "incomplete"
                     && v["response"]["incomplete_details"]["reason"] == "max_output_tokens"
@@ -1564,6 +1579,33 @@ mod tests {
     fn responses_incomplete_and_messages_errors_are_not_success() {
         for(p,s)in [(Protocol::Responses,"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n"),(Protocol::Messages,"event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\"}}\n\n")]{let mut o=Observer::new(p);assert!(o.feed(s.as_bytes()).is_err());assert!(o.failed.is_some());assert!(o.finish().is_err());}
     }
+    #[test]
+    fn custom_tool_placeholders_wait_for_a_finalized_call() {
+        let call = json!({
+            "type": "custom_tool_call", "id": "ctc_example", "call_id": "call_example",
+            "name": "record_note", "input": "",
+        });
+        let mut observer = Observer::new(Protocol::Responses);
+        observer
+            .feed(&frame(
+                None,
+                json!({"type": "response.output_item.added", "item": call}),
+            ))
+            .unwrap();
+        assert!(!observer.meaningful);
+
+        observer
+            .feed(&frame(
+                None,
+                json!({
+                    "type": "response.completed",
+                    "response": {"status": "completed", "output": [call]},
+                }),
+            ))
+            .unwrap();
+        assert!(observer.done && observer.meaningful);
+    }
+
     #[test]
     fn oversized_frame_and_missing_terminal_are_rejected() {
         let mut o = Observer::new(Protocol::Chat);
