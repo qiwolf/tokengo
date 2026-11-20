@@ -2127,7 +2127,8 @@ dialog.provider-key-modal::backdrop { background:rgba(0,0,0,.6); }
 /* Form rows align controls, rather than labels with their accumulated margins. */
 .provider-model-mapping { align-items:end; row-gap:12px; }
 .provider-model-mapping > .account-field { margin-bottom:0; }
-.provider-model-mapping > .account-check { min-height:48px; margin:0; }
+.provider-model-options { display:flex; flex-wrap:wrap; column-gap:16px; }
+.provider-model-options > .account-check { min-height:48px; margin:0; }
 .provider-model-mapping > button { align-self:end; }
 .provider-model-mapping > .account-help { margin:0; }
 .key-row-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }

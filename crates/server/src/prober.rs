@@ -292,47 +292,190 @@ pub const VISION_TEST_TOKENS: u32 = 64;
 /// 第一发被 `finish_reason=length` 截断时，再给这么多重问一次。
 pub const VISION_TEST_TOKENS_RETRY: u32 = 256;
 
-/// 「测视觉」的请求体：带图的一发最小对话请求。
-///
-/// 和探活同一条纪律：模型名是**这条渠道自己认的那个**（拿保留名 `auto` 去问
-/// 必然 400，绿点就不真了）。
-pub fn vision_test_body(model: &str, max_tokens: u32) -> bytes::Bytes {
-    let v = serde_json::json!({
-        "model": model,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": VISION_TEST_QUESTION},
-                {"type": "image_url", "image_url": {
-                    "url": format!("data:image/png;base64,{}", VISION_TEST_IMAGE_PNG_B64)
-                }}
-            ]
-        }],
-        "max_tokens": max_tokens,
-        "stream": false,
-    });
-    bytes::Bytes::from(serde_json::to_vec(&v).unwrap_or_default())
+/// Randomly selected images and their row-major color order for native vision tests.
+#[doc(hidden)]
+pub const VISION_QUADRANTS: &[(&str, &str)] = &[
+    ("iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAvklEQVR4nO3QMQ2DABRAQQR0Za2BDljGGAq6YIAEF/yXcMkpuGXdt5T/95eyjI8IEiRIUMj4iCBBggSFCBIkSJAgQYIECYoYHxEkSJCgEEGCBAkSJEiQIEER4yOCBAkSFCJIkCBBggQJEiQoYnxEkCBBjwZdxydl3c4UQYIECRIkSJAgQRHjI4IECRIUIkiQIEGCBAkSJChifESQIEGCQgQJEiRIkCBBggRFjI8IEiRIUIggQYIECRIkSNBbg27uO8SzG7ysvwAAAABJRU5ErkJggg==", "green,red,yellow,blue"),
+    ("iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAvklEQVR4nO3QMQ2DABRAQQR0Za2BDljGGAq6YIAEF/yXcMkpuOX//aWs25myjI8IEiRIUMj4iCBBggSFCBIkSJAgQYIECYoYHxEkSJCgEEGCBAkSJEiQIEER4yOCBAkSFCJIkCBBggQJEiQoYnxEkCBBjwZdxydl3bcUQYIECRIkSJAgQRHjI4IECRIUIkiQIEGCBAkSJChifESQIEGCQgQJEiRIkCBBggRFjI8IEiRIUIggQYIECRIkSNBbg270hsSzIguS8AAAAABJRU5ErkJggg==", "red,blue,yellow,green"),
+    ("iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAv0lEQVR4nO3QMQ0CQRRAwRVAey0GrljLZwwFNBi4BBf8lzDJKJh17E/K/XqkrPERQYIECQoZHxEkSJCgEEGCBAkSJEiQIEER4yOCBAkSFCJIkCBBggQJEiQoYnxEkCBBgkIECRIkSJAgQYIERYyPCBIk6LdB1055P88UQYIECRIkSJAgQRHjI4IECRIUIkiQIEGCBAkSJChifESQIEGCQgQJEiRIkCBBggRFjI8IEiRIUIggQYIECRIkSNC/Bn0Bx5TEs24QoJcAAAAASUVORK5CYII=", "blue,yellow,green,red"),
+    ("iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAvklEQVR4nO3QMQ2DABRAQQR0Za2BDljGGAq6YIAEF/yXcMkpuOU6PinrvqUs4yOCBAkSFDI+IkiQIEEhggQJEiRIkCBBgiLGRwQJEiQoRJAgQYIECRIkSFDE+IggQYIEhQgSJEiQIEGCBAmKGB8RJEjQo0H/7y9l3c4UQYIECRIkSJAgQRHjI4IECRIUIkiQIEGCBAkSJChifESQIEGCQgQJEiRIkCBBggRFjI8IEiRIUIggQYIECRIkSNBbg25FmcSzVkp9gwAAAABJRU5ErkJggg==", "yellow,green,red,blue"),
+];
+
+pub(crate) fn vision_budgets(endpoint: EndpointKind) -> [u32; 2] {
+    if endpoint == EndpointKind::Responses {
+        [128, 512]
+    } else {
+        [VISION_TEST_TOKENS, VISION_TEST_TOKENS_RETRY]
+    }
 }
 
-/// 上游回的这个 200 是不是被 token 额度截断了（话没说完）。
-/// 判成"看不见"之前要看一眼这个：截断属于**我们额度给少了**，不是模型看不见。
-pub fn reply_was_truncated(body: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
-        return false;
+/// Build the image input directly in the source's declared native wire format.
+fn vision_test_body(endpoint: EndpointKind, model: &str, max_tokens: u32, png_base64: &str, question: &str) -> bytes::Bytes {
+    use serde_json::json;
+    let url = format!("data:image/png;base64,{png_base64}");
+    let body = match endpoint {
+        EndpointKind::Responses => json!({
+            "model": model,
+            "input": [{"role":"user","content":[
+                {"type":"input_text","text":question},
+                {"type":"input_image","image_url":url,"detail":"auto"}
+            ]}],
+            "max_output_tokens": max_tokens,
+            "stream": true,
+            "store": false
+        }),
+        EndpointKind::Messages => json!({
+            "model": model,
+            "messages": [{"role":"user","content":[
+                {"type":"text","text":question},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":png_base64}}
+            ]}],
+            "max_tokens": max_tokens,
+            "stream": false
+        }),
+        EndpointKind::Chat => json!({
+            "model": model,
+            "messages": [{"role":"user","content":[
+                {"type":"text","text":question},
+                {"type":"image_url","image_url":{"url":url}}
+            ]}],
+            "max_tokens": max_tokens,
+            "stream": false
+        }),
+        _ => unreachable!("vision probe requires a generation endpoint"),
     };
-    v.get("choices")
-        .and_then(|c| c.as_array())
-        .and_then(|a| a.first())
-        .and_then(|c| c.get("finish_reason"))
-        .and_then(|f| f.as_str())
-        .map(|f| f == "length")
-        .unwrap_or(false)
+    bytes::Bytes::from(body.to_string())
 }
 
-/// 这个回复算不算"真看见了"：认出红色就算。中文简繁、英文都认。
+#[derive(Default)]
+pub(crate) struct VisionReply {
+    pub(crate) answer: String,
+    pub(crate) truncated: bool,
+}
+
+fn visible_text(parts: &serde_json::Value, kind: &str) -> String {
+    parts.as_array().into_iter().flatten()
+        .filter(|part| part["type"] == kind)
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>().join("")
+}
+
+fn vision_reply(endpoint: EndpointKind, value: &serde_json::Value) -> VisionReply {
+    let value = value.get("data").filter(|data| data.is_object()).unwrap_or(value);
+    let (answer, truncated) = match endpoint {
+        EndpointKind::Responses => {
+            let truncated = value["status"] == "incomplete"
+                && value["incomplete_details"]["reason"] == "max_output_tokens";
+            if value["status"] != "completed" || !value["error"].is_null() {
+                return VisionReply { truncated, ..Default::default() };
+            }
+            let text = value["output"].as_array().into_iter().flatten()
+                .filter(|item| item["type"] == "message" && item["role"] == "assistant")
+                .map(|item| visible_text(&item["content"], "output_text"))
+                .collect::<Vec<_>>().join("");
+            (text, false)
+        }
+        EndpointKind::Messages => (
+            visible_text(&value["content"], "text"),
+            value["stop_reason"] == "max_tokens",
+        ),
+        EndpointKind::Chat => (
+            value["choices"][0]["message"]["content"].as_str().unwrap_or("").to_owned(),
+            value["choices"][0]["finish_reason"] == "length",
+        ),
+        _ => return VisionReply::default(),
+    };
+    VisionReply { answer: answer.trim().to_owned(), truncated }
+}
+
+/// Only a visible answer can establish vision. Do not accept a color named in
+/// a refusal or in hidden reasoning.
 pub fn answer_says_red(reply: &str) -> bool {
-    let t = reply.to_lowercase();
-    t.contains('红') || t.contains('紅') || t.contains("red")
+    matches!(
+        reply.to_lowercase().trim_matches(|c: char| c.is_ascii_punctuation() || matches!(c, '。' | '！') || c.is_whitespace()),
+        "红" | "红色" | "紅" | "紅色" | "red" | "左上角是红色" | "左上角是紅色"
+    )
+}
+
+fn matches_color_order(answer: &str, expected: &str) -> bool {
+    answer.trim().trim_end_matches(['.', '。']).split([',', '，'])
+        .map(str::trim).map(str::to_ascii_lowercase).eq(expected.split(','))
+}
+
+pub(crate) struct VisionObservation {
+    pub(crate) status: u16,
+    pub(crate) reply: VisionReply,
+    pub(crate) passed: bool,
+    pub(crate) error_body: String,
+}
+
+pub(crate) async fn observe_vision(
+    state: &SharedState,
+    channel: &Channel,
+    secret: Option<&str>,
+    endpoint: EndpointKind,
+    model: &str,
+    budget: u32,
+    timeout: Duration,
+) -> Result<VisionObservation, crate::upstream::ChannelFault> {
+    use crate::upstream::ChannelFault;
+    use rand::seq::SliceRandom;
+    const MAX_BYTES: usize = 256 * 1024;
+
+    let (image, question, color_order) = if endpoint == EndpointKind::Chat {
+        (VISION_TEST_IMAGE_PNG_B64, VISION_TEST_QUESTION, None)
+    } else {
+        let &(image, colors) = VISION_QUADRANTS.choose(&mut rand::thread_rng()).expect("vision fixtures");
+        (image, "Name the colors in this image in this order: top left, top right, bottom left, bottom right. Reply with exactly four English color names separated by commas.", Some(colors))
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut response = state.upstream.call(
+        channel, secret, endpoint.path(), vision_test_body(endpoint, model, budget, image, question),
+        endpoint == EndpointKind::Responses, timeout, &crate::upstream::new_uuid(), now_ms(), None,
+    ).await?;
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    let is_sse = (200..300).contains(&status) && endpoint == EndpointKind::Responses
+        && response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(';').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream")));
+    let mut collector = is_sse.then(crate::protocol::collect::ResponsesCollector::default);
+    let mut received = 0usize;
+    while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk()).await
+        .map_err(|_| ChannelFault { message: "视觉检测读取上游回复超时".into() })?
+        .map_err(|_| ChannelFault { message: "视觉检测读取上游回复失败".into() })?
+    {
+        received += chunk.len();
+        if received > MAX_BYTES {
+            return Err(ChannelFault { message: "视觉检测上游回复超过读取上限".into() });
+        }
+        if let Some(collector) = &mut collector {
+            collector.feed(&chunk).map_err(|_| ChannelFault { message: "视觉检测 Responses 流格式无效".into() })?;
+            if collector.observer.done || collector.observer.failed.is_some() {
+                break;
+            }
+        } else {
+            bytes.extend_from_slice(&chunk);
+        }
+    }
+    let reply = if let Some(collector) = &mut collector {
+        if collector.output_limited() {
+            VisionReply { truncated: true, ..Default::default() }
+        } else {
+            collector.finish().ok().as_ref().map(|value| vision_reply(endpoint, value)).unwrap_or_default()
+        }
+    } else {
+        serde_json::from_slice(&bytes).ok().as_ref().map(|value| vision_reply(endpoint, value)).unwrap_or_default()
+    };
+    let error_body = if (200..300).contains(&status) {
+        String::new()
+    } else {
+        crate::upstream::cap_chars(&String::from_utf8_lossy(&bytes), 4000)
+    };
+    let passed = (200..300).contains(&status) && !reply.truncated && match color_order {
+        Some(expected) => matches_color_order(&reply.answer, expected),
+        None => answer_says_red(&reply.answer),
+    };
+    Ok(VisionObservation { status, reply, passed, error_body })
 }
 
 #[cfg(test)]
@@ -458,7 +601,7 @@ mod tests {
     /// 而且要小（面板按钮点一下不该花掉一堆 token）。
     #[test]
     fn vision_test_body_carries_a_real_image() {
-        let b = vision_test_body("glm-4v-flash", VISION_TEST_TOKENS);
+        let b = vision_test_body(EndpointKind::Chat, "glm-4v-flash", VISION_TEST_TOKENS, VISION_TEST_IMAGE_PNG_B64, VISION_TEST_QUESTION);
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["model"], "glm-4v-flash");
         // **别压到 8**：模型先来半句开场白就把额度用光，颜色词还没出口就被判成「看不见」。
@@ -473,7 +616,7 @@ mod tests {
         assert!(url.len() < 400, "别把请求撑大：{} 字符", url.len());
         assert!(b.len() < 700, "整个请求体要小：{} 字节", b.len());
         // 重问那一发要真的给更多
-        let b2 = vision_test_body("m", VISION_TEST_TOKENS_RETRY);
+        let b2 = vision_test_body(EndpointKind::Chat, "m", VISION_TEST_TOKENS_RETRY, VISION_TEST_IMAGE_PNG_B64, VISION_TEST_QUESTION);
         let v2: serde_json::Value = serde_json::from_slice(&b2).unwrap();
         assert!(v2["max_tokens"].as_u64().unwrap() > 64, "{v2}");
     }
@@ -486,10 +629,9 @@ mod tests {
                 r#"{{"choices":[{{"index":0,"message":{{"role":"assistant","content":"这张图的左上角那一"}},"finish_reason":"{fr}"}}]}}"#
             )
         };
-        assert!(reply_was_truncated(&long("length")), "被额度截断要认出来");
-        assert!(!reply_was_truncated(&long("stop")), "正常停下来不算截断");
-        assert!(!reply_was_truncated("不是 JSON"), "认不出来一律当没截断");
-        assert!(!reply_was_truncated(r#"{"choices":[]}"#));
+        assert!(vision_reply(EndpointKind::Chat, &serde_json::from_str(&long("length")).unwrap()).truncated, "被额度截断要认出来");
+        assert!(!vision_reply(EndpointKind::Chat, &serde_json::from_str(&long("stop")).unwrap()).truncated, "正常停下来不算截断");
+        assert!(!vision_reply(EndpointKind::Chat, &serde_json::json!({"choices":[]})).truncated);
     }
 
     /// 判对错只认「红」：答别的颜色不算看见了。

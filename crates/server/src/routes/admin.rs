@@ -421,7 +421,7 @@ struct ModelIn {
     upstream: Option<String>,
     /// 这个模型名在这条渠道上能不能吃图片输入（面板上的「能看图」勾选）。
     #[serde(default)]
-    vision: bool,
+    vision: Option<bool>,
     /// 发上游前要丢掉的请求体顶层字段，逗号分隔（如 `reasoning_effort`）。
     #[serde(default)]
     drop_fields: String,
@@ -530,7 +530,7 @@ impl ChannelBody {
             // provider-owned identifiers: preserve their case and meaningful symbols.
             let upstream = input.upstream.as_deref().map(str::trim)
                 .filter(|name| !name.is_empty()).map(str::to_string);
-            let mut mapping = channels::ModelMapping::new(model, upstream, input.vision);
+            let mut mapping = channels::ModelMapping::new(model, upstream, input.vision.unwrap_or(false));
             mapping.enabled = input.enabled.unwrap_or(true);
             mapping.drop_fields = channels::ModelMapping::drop_fields_from_text(&input.drop_fields);
             mappings.push(mapping);
@@ -660,15 +660,19 @@ async fn channels_update(
     let mut models = body.models()?;
     let conn = state.conn();
     let id = tokengo_shared::ChannelId(id);
+    let mut changed_vision = Vec::new();
     if let Some(old) = channels::get(&conn, id)? {
-        for (m, input) in models.iter_mut().zip(&body.models) {
-            if input.enabled.is_none() {
-                if let Some(was) = old
-                    .models
-                    .iter()
-                    .find(|v| tokengo_shared::same_model_name(&v.model, &m.model))
-                {
-                    m.enabled = was.enabled;
+        for (mapping, input) in models.iter_mut().zip(&body.models) {
+            if let Some(previous) = old.models.iter()
+                .find(|previous| tokengo_shared::same_model_name(&previous.model, &mapping.model))
+            {
+                if input.enabled.is_none() {
+                    mapping.enabled = previous.enabled;
+                }
+                if input.vision.is_none() {
+                    mapping.vision = previous.vision;
+                } else if mapping.vision != previous.vision {
+                    changed_vision.push((mapping.model.clone(), mapping.vision));
                 }
             }
         }
@@ -716,6 +720,9 @@ async fn channels_update(
         }
         validate_oauth_model_set(c,id.0,&models)?;
         channels::set_models(c, id, &models)?;
+        for (model, vision) in &changed_vision {
+            channels::set_manual_model_vision(c, id, model, *vision)?;
+        }
         if let Some(p) = &body.protocols {
             validate_bound_protocols(c,id.0,p)?;
             crate::protocol_config::save(c, id.0, p)?;
@@ -1234,91 +1241,62 @@ async fn channels_vision_test(
     let Some(ready) = ready_channel(&state, id)? else {
         return Err(ApiError::not_found(format!("渠道 {id} 不存在")));
     };
-    let ReadyChannel {
-        channel, secret, ..
-    } = ready;
+    use crate::prober::{observe_vision, vision_budgets};
+    let ReadyChannel { channel, secret, source_identity, models, .. } = ready;
+    let endpoint = crate::protocol_config::probe_endpoint(
+        &state.conn(), id.0, crate::gateway::EndpointKind::Responses,
+    )?;
 
-    let model_name = body.model.trim().to_string();
+    let model_name = body.model.trim().to_owned();
     if model_name.is_empty() {
         return Err(ApiError::bad_request("要测哪个模型名？传 model"));
     }
-    // 这一行在库里存不存在：不存在就直接说清楚（免得发自测了却没法勾上）
-    let sent = body
-        .upstream
-        .clone()
-        .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| model_name.clone());
+    let saved_upstream = models.iter().find(|mapping| mapping.model == model_name)
+        .map(crate::model_registry::upstream);
+    let sent = body.upstream.as_deref().map(str::trim).filter(|name| !name.is_empty())
+        .or(saved_upstream.as_deref()).unwrap_or(&model_name).to_owned();
 
-    let timeout = {
-        let cfg = state.routing().cfg.clone();
-        std::time::Duration::from_millis(cfg.attempt_timeout_ms.max(1))
-            .min(std::time::Duration::from_secs(30))
-    };
-    let t0 = now_ms();
-    // 第一发给 64 token。**被截断就再给 256 重问一次** ——
-    // 「话没说完」是我们额度给少了，不能算模型看不见（8 token 那版就是这么冤枉模型的）。
-    let mut budget = crate::prober::VISION_TEST_TOKENS;
-    let mut r = state
-        .upstream
-        .call_and_read(
-            &channel,
-            secret.as_deref(),
-            crate::gateway::EndpointKind::Chat.path(),
-            crate::prober::vision_test_body(&sent, budget),
-            timeout,
-            &crate::upstream::new_uuid(),
-            now_ms(),
-        )
-        .await;
-    let mut latency = now_ms() - t0;
-    let mut retried_with_more_tokens = false;
-    if let Ok((code, text)) = &r {
-        let said_red = crate::prober::answer_says_red(&extract_reply(text));
-        if (200..300).contains(code) && !said_red && crate::prober::reply_was_truncated(text) {
-            budget = crate::prober::VISION_TEST_TOKENS_RETRY;
-            retried_with_more_tokens = true;
-            let t1 = now_ms();
-            r = state
-                .upstream
-                .call_and_read(
-                    &channel,
-                    secret.as_deref(),
-                    crate::gateway::EndpointKind::Chat.path(),
-                    crate::prober::vision_test_body(&sent, budget),
-                    timeout,
-                    &crate::upstream::new_uuid(),
-                    now_ms(),
-                )
-                .await;
-            latency = now_ms() - t1;
-        }
+    let timeout = std::time::Duration::from_millis(state.routing().cfg.attempt_timeout_ms.max(1))
+        .min(std::time::Duration::from_secs(30));
+    let mut started = now_ms();
+    let [mut budget, retry_budget] = vision_budgets(endpoint);
+    let mut r = observe_vision(&state, &channel, secret.as_deref(), endpoint, &sent, budget, timeout).await;
+    let retried_with_more_tokens = r.as_ref().is_ok_and(|result|
+        (200..300).contains(&result.status) && result.reply.truncated
+    );
+    if retried_with_more_tokens {
+        budget = retry_budget;
+        started = now_ms();
+        r = observe_vision(&state, &channel, secret.as_deref(), endpoint, &sent, budget, timeout).await;
     }
+    let latency = now_ms() - started;
 
     let (ok, status, reply, note) = match r {
-        Ok((code, text)) => {
-            let reply = extract_reply(&text);
+        Ok(result) => {
+            let code = result.status;
+            let reply = result.reply.answer;
             if !(200..300).contains(&code) {
                 let note = match code {
                     400 | 404 | 422 => format!(
-                        "上游不收这张图（HTTP {code}）：这个模型多半不支持图像输入。它的原话：{}",
-                        snippet(&text)
+                        "视觉验证未通过（HTTP {code}）。上游可能不支持图像输入，或请求参数不兼容。上游回复：{}",
+                        snippet(&result.error_body)
                     ),
                     401 | 403 => {
                         format!("凭据不对（HTTP {code}）—— 先点「测一下」看看这条渠道本身通不通")
                     }
                     429 => format!("被上游限流了（HTTP {code}），过一会儿再测"),
-                    _ => format!("上游回了 HTTP {code}：{}", snippet(&text)),
+                    _ => format!("上游回了 HTTP {code}：{}", snippet(&result.error_body)),
                 };
                 (false, Some(code), reply, note)
-            } else if crate::prober::answer_says_red(&reply) {
+            } else if result.passed {
                 (
                     true,
                     Some(code),
                     reply,
-                    "真看见了：它认出了左上角是红色（纯文本模型答不出这个）".to_string(),
+                    "真看见了：图片中的颜色识别正确".to_string(),
                 )
             } else if reply.trim().is_empty() {
-                let why = if crate::prober::reply_was_truncated(&text) {
+                let why = if result.reply.truncated {
                     format!("（给了 {budget} token 还是被截断，一句话都没说完）")
                 } else {
                     String::new()
@@ -1332,13 +1310,13 @@ async fn channels_vision_test(
                     ),
                 )
             } else {
-                let why = if crate::prober::reply_was_truncated(&text) {
+                let why = if result.reply.truncated {
                     format!("而且回复被 {budget} token 截断了（话没说完，不一定是它看不见）")
                 } else {
                     String::new()
                 };
                 let note = format!(
-                    "上游收了图，但答的不是红色（它说：{}）{why} —— 多半没真看图，或者这模型认不了这张图。别勾。",
+                    "上游收了图，但颜色答案未通过验证（上游回复：{}）{why}。",
                     snippet(&reply)
                 );
                 (false, Some(code), reply, note)
@@ -1350,16 +1328,22 @@ async fn channels_vision_test(
     // 测通了、且用户没关掉 apply → 顺手把这行标上（省得再回表单勾一次）
     let applied = if ok && body.apply {
         let conn = state.conn();
-        match channels::set_model_vision(&conn, id, &model_name, true) {
-            Ok(_) => {
+        let current_mapping = channels::get(&conn, id)?.and_then(|row|
+            row.models.into_iter().find(|mapping| mapping.model == model_name)
+        );
+        let still_matches = current_mapping.as_ref().map(crate::model_registry::upstream).as_deref() == Some(sent.as_str())
+            && crate::reasoning_capabilities::fingerprint(&conn, id.0)? == source_identity;
+        match still_matches.then(|| channels::set_manual_model_vision(&conn, id, &model_name, true)) {
+            Some(Ok(1)) => {
                 tracing::info!("渠道 {id} 的「{model_name}」实测能看图，已标上");
                 true
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 // 这行不在库里（比如用户还没保存）—— 不影响结论，只是没法自动勾
                 tracing::warn!("实测通过了但标记没落库：{e}");
                 false
             }
+            _ => false,
         }
     } else {
         false
@@ -1368,6 +1352,7 @@ async fn channels_vision_test(
     Ok(Json(serde_json::json!({
         "ok": ok,
         "channel_id": channel.id.0,
+        "protocol": endpoint.protocol(),
         "channel_name": channel.name,
         "model": model_name,
         "model_sent": sent,
@@ -1380,33 +1365,6 @@ async fn channels_vision_test(
         "retried_with_more_tokens": retried_with_more_tokens,
         "note": note,
     })))
-}
-
-/// 从对话响应里抠出模型回的话（OpenAI 形状；认不出就回空串 —— 不编）。
-fn extract_reply(body: &str) -> String {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
-        return String::new();
-    };
-    let msg = v
-        .get("choices")
-        .and_then(|c| c.as_array())
-        .and_then(|a| a.first())
-        .and_then(|c| c.get("message"));
-    if let Some(m) = msg {
-        if let Some(s) = m.get("content").and_then(|c| c.as_str()) {
-            if !s.trim().is_empty() {
-                return s.trim().to_string();
-            }
-        }
-        // 有的模型把答案放在 reasoning_content 里（拿它当证据总比空着强）
-        if let Some(s) = m.get("reasoning_content").and_then(|c| c.as_str()) {
-            return s.trim().to_string();
-        }
-    }
-    if let Some(s) = v.get("content").and_then(|c| c.as_str()) {
-        return s.trim().to_string();
-    }
-    String::new()
 }
 
 /// 面板「模型」页要的全部事实：一名字一行 + 它后面那串渠道（按先试顺序）+ 路由状态，

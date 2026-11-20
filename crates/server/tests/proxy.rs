@@ -50,6 +50,7 @@ enum Reply {
     HeldStatus(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, u16),
     /// 假装"真看见了那张图"：回一个"红"字（「测视觉」判对错用的就是这个词）
     SawRed,
+    ResponsesVision,
     /// 请求里 `max_tokens` 小于 N 就只说半句（`finish_reason=length`），给够了才答"红"。
     /// 用来演「额度给少了导致假红」和「多给额度就答对」。
     TruncatesBelow(u32),
@@ -129,6 +130,7 @@ async fn start_mock(default: Reply) -> Mock {
     });
     let app = Router::new()
         .route("/v1/chat/completions", route_post(mock_handler))
+        .route("/v1/responses", route_post(mock_handler))
         .route("/v1/embeddings", route_post(mock_handler))
         .route("/v1/rerank", route_post(mock_handler))
         .route("/v1/models", axum::routing::get(mock_models))
@@ -205,6 +207,20 @@ async fn mock_handler(
             "usage": {"prompt_tokens": 12, "completion_tokens": 1, "total_tokens": 13}
         }))
         .into_response(),
+        Reply::ResponsesVision => {
+            let image = v["input"][0]["content"][1]["image_url"].as_str().unwrap();
+            let png = image.strip_prefix("data:image/png;base64,").unwrap();
+            let answer = tokengo_server::prober::VISION_QUADRANTS.iter()
+                .find(|(image, _)| *image == png).unwrap().1;
+            let event = json!({
+                "type":"response.completed",
+                "response":{"id":"resp_vision","object":"response","status":"completed","output":[
+                    {"type":"message","id":"msg_vision","status":"completed","role":"assistant",
+                        "content":[{"type":"output_text","text":answer,"annotations":[]}]}
+                ]}
+            });
+            ([("content-type", "text/event-stream")], format!("event: response.completed\ndata: {event}\n\n")).into_response()
+        }
         // 演「额度给少了」：请求里 max_tokens 小于 N 就只说半句（finish_reason=length），
         // 给够了才答「红」。**别把额度压到 8** 的回归就靠它 —— 8 那版在这儿必然被截断。
         Reply::TruncatesBelow(n) => {
@@ -3545,6 +3561,81 @@ async fn autonomous_vision_verifies_real_model_alias_and_enables_auto_images() {
     assert_eq!(v["data"].as_array().unwrap().iter().find(|r|r["id"]=="auto").unwrap()["vision"],true);
     tokengo_server::vision_detector::tick(&f.state).await.unwrap();assert_eq!(mock.count(),1);
 }
+#[tokio::test]
+async fn autonomous_vision_rechecks_exhausted_chat_probe_using_native_responses() {
+    use tokengo_server::{db, protocol::Protocol, protocol_config};
+
+    let f = fixture();
+    let mock = start_mock(Reply::ResponsesVision).await;
+    let ch = f.add_channel("native responses", &mock.base, ChannelSpec {
+        secret: Some("sk-vision".into()),
+        ..Default::default()
+    });
+    f.serve("public", &[ch]);
+    {
+        let conn = f.state.conn();
+        db::channels::set_models(&conn, ch, &[db::channels::ModelMapping::new("public", Some("native-model".into()), false)]).unwrap();
+        db::kinds::learn(&conn, "public", tokengo_shared::ModelKind::Chat).unwrap();
+    }
+    mock.inner.replies.lock().unwrap().push_back(Reply::Status(400, "chat rejected"));
+    tokengo_server::vision_detector::tick(&f.state).await.unwrap();
+    {
+        let conn = f.state.conn();
+        conn.execute("UPDATE model_vision_checks SET tries=3 WHERE channel_id=?1", [ch.0]).unwrap();
+        protocol_config::save(&conn, ch.0, &protocol_config::Capabilities {
+            native: vec![Protocol::Chat, Protocol::Responses],
+            ..Default::default()
+        }).unwrap();
+    }
+    tokengo_server::vision_detector::tick(&f.state).await.unwrap();
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 2, "old Chat backoff must not prevent a Responses test");
+    assert_eq!(seen[0].path, "/v1/chat/completions");
+    let sent = &seen[1];
+    assert_eq!(sent.path, "/v1/responses");
+    assert_eq!(sent.model, "native-model");
+    assert_eq!(sent.auth.as_deref(), Some("Bearer sk-vision"));
+    let image = &sent.body["input"][0]["content"][1];
+    assert_eq!(image["type"], "input_image");
+    assert!(image["image_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    assert!(sent.body.get("messages").is_none());
+    assert!(sent.body.get("max_tokens").is_none());
+    assert!(db::channels::get(&f.state.conn(), ch).unwrap().unwrap().models[0].vision);
+    assert!(f.request_rows().is_empty());
+    tokengo_server::vision_detector::tick(&f.state).await.unwrap();
+    assert_eq!(mock.count(), 2);
+}
+
+#[tokio::test]
+async fn native_responses_vision_ignores_guessed_colors_and_respects_manual_off() {
+    use tokengo_server::{db, protocol::Protocol, protocol_config};
+
+    let f = fixture();
+    let mock = start_mock(Reply::Status(200, r#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"RED,RED,RED,RED"}]}]}"#)).await;
+    let ch = f.add_channel("native responses", &mock.base, ChannelSpec::default());
+    f.serve("unclassified", &[ch]);
+    {
+        let conn = f.state.conn();
+        protocol_config::save(&conn, ch.0, &protocol_config::Capabilities {
+            native: vec![Protocol::Responses],
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(db::model_routes::routes_for(&conn, "unclassified").unwrap().unwrap().kind,
+            tokengo_shared::ModelKind::Unknown);
+    }
+    tokengo_server::vision_detector::tick(&f.state).await.unwrap();
+    assert_eq!(mock.count(), 1);
+    assert_eq!(mock.seen()[0].path, "/v1/responses");
+    assert!(!db::channels::get(&f.state.conn(), ch).unwrap().unwrap().models[0].vision);
+    {
+        let conn = f.state.conn();
+        db::channels::set_manual_model_vision(&conn, ch, "unclassified", false).unwrap();
+        conn.execute("UPDATE model_vision_checks SET next_at=0", []).unwrap();
+    }
+    tokengo_server::vision_detector::tick(&f.state).await.unwrap();
+    assert_eq!(mock.count(), 1, "manual Off prevents further background calls");
+}
+
 #[tokio::test]
 async fn failed_vision_does_not_grant_capability_and_backs_off() {
     let f=fixture();let mock=start_mock(Reply::Status(429,"limited")).await;

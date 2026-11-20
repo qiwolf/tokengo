@@ -240,6 +240,15 @@ impl ResponsesCollector {
         let frames = self.observer.feed(chunk)?;
         self.frames(frames)
     }
+    /// Distinguish a budget-limited vision attempt even when it emitted no output items.
+    pub(crate) fn output_limited(&self) -> bool {
+        self.terminal.as_ref().is_some_and(|response|
+            response["status"] == "incomplete"
+                && response["incomplete_details"]["reason"] == "max_output_tokens"
+                && response["error"].is_null()
+        )
+    }
+
     pub fn finish(&mut self) -> Result<Value, String> {
         let frames = self.observer.finish_frames()?;
         self.frames(frames)?;

@@ -116,7 +116,8 @@ pub(super) fn adopt_vision(conn: &Connection, id: ChannelId) -> Result<()> {
         let upstream = mapping.upstream.as_deref()
             .filter(|u| !u.trim().is_empty()).unwrap_or(&mapping.model);
         if entries.iter().any(|e| e.vision == Some(true)
-            && tokengo_shared::same_model_name(&e.model, upstream)) {
+            && tokengo_shared::same_model_name(&e.model, upstream))
+            && !super::channels::vision_manually_disabled(conn, id, &mapping.model)? {
             super::channels::set_model_vision(conn, id, &mapping.model, true)?;
         }
     }
@@ -245,6 +246,11 @@ mod tests {
         assert!(!got["wrong-target"], "match the upstream mapping, not the public alias");
         assert!(got["manual"], "negative claims must not clear existing true");
         assert!(!got["vision-vl-name-only"], "names and image output are not image input");
+        channels::set_manual_model_vision(&conn, id, "alias", false).unwrap();
+        adopt_vision(&conn, id).unwrap();
+        let row = channels::get(&conn, id).unwrap().unwrap();
+        assert!(!row.models.iter().find(|model| model.model == "alias").unwrap().vision);
+
         assert!(!flags(other)["alias"], "catalog claims are channel-local");
 
         channels::set_models(&conn, id, &[

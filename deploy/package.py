@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 
 def digest(path):
     h = hashlib.sha256()
@@ -34,6 +34,7 @@ def stage_migrations(root, tree):
         '44': ('crates/server/src/db/account_overview.sql', 'deploy/migrations/44-account-overview.sql'),
         '46': ('crates/server/src/db/usage_time.sql', 'deploy/migrations/46-usage-time.sql'),
         '50': ('crates/server/src/db/model_specification_catalog.sql', 'deploy/migrations/50-model-specification-catalog.sql'),
+        '51': ('crates/server/src/db/channel_vision_manual_off.sql', 'deploy/migrations/51-channel-vision-manual-off.sql'),
         '47': ('crates/server/src/db/currency_units.sql', 'deploy/migrations/47-currency-units.sql'),
     }
     composed = {

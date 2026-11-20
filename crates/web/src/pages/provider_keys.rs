@@ -198,7 +198,29 @@ fn remove_mapping(d:&mut Value,model:&str){
 }
 fn model_patch(mut body:Value,original:&[Value])->Value {
     let current=api::rows(&body,"models");
-    let delta=current.iter().filter(|m|!original.iter().any(|o|tokengo_shared::same_model_name(o["model"].as_str().unwrap_or(""),m["model"].as_str().unwrap_or(""))&&o["upstream"].as_str().unwrap_or("")==m["upstream"].as_str().unwrap_or("")&&(o["enabled"]!=false)==(m["enabled"]!=false))).cloned().collect::<Vec<_>>();
+    let delta = current.iter().filter_map(|model| {
+        let name = model["model"].as_str().unwrap_or("");
+        let Some(old) = original.iter().find(|old| {
+            tokengo_shared::same_model_name(old["model"].as_str().unwrap_or(""), name)
+        }) else {
+            return Some(model.clone());
+        };
+        let mut changed = serde_json::Map::new();
+        if upstream_name(old).trim() != upstream_name(model).trim() {
+            changed.insert("upstream".into(), model["upstream"].clone());
+        }
+        if (old["enabled"] != false) != (model["enabled"] != false) {
+            changed.insert("enabled".into(), model["enabled"].clone());
+        }
+        if let Some(vision) = model["vision"].as_bool().filter(|&vision| vision != (old["vision"] == true)) {
+            changed.insert("vision".into(), json!(vision));
+        }
+        if changed.is_empty() {
+            return None;
+        }
+        changed.insert("model".into(), old["model"].clone());
+        Some(Value::Object(changed))
+    }).collect::<Vec<_>>();
     let removed=original.iter().filter(|o|!current.iter().any(|m|tokengo_shared::same_model_name(m["model"].as_str().unwrap_or(""),o["model"].as_str().unwrap_or("")))).filter_map(|o|o["model"].as_str()).collect::<std::collections::BTreeSet<_>>();
     if delta.is_empty(){body.as_object_mut().unwrap().remove("models");}else{body["models"]=json!(delta);}
     if !removed.is_empty(){body["remove_models"]=json!(removed);}
@@ -229,7 +251,11 @@ fn payload(d: &Value, secret: &str, editing: bool) -> Result<Value, String> {
         if upstream.is_empty() { return Err("请填写上游模型名，或移除未填写的模型。".into()); }
         let model = if name.is_empty() { upstream } else { name };
         if models.iter().any(|m: &Value|tokengo_shared::same_model_name(m["model"].as_str().unwrap_or(""),model)) { return Err(format!("本地映射名 {model} 重复，请为不同上游模型设置不同名称。")); }
-        models.push(json!({"model":model,"upstream":if model == upstream { "" } else { upstream },"enabled":m["enabled"]!=false}));
+        let mut mapping = json!({"model":model,"upstream":if model == upstream { "" } else { upstream },"enabled":m["enabled"]!=false});
+        if let Some(vision) = m["vision"].as_bool() {
+            mapping["vision"] = json!(vision);
+        }
+        models.push(mapping);
     }
     let mut b = json!({"label":label,"max_concurrent":d["max_concurrent"],"models":models});
     if !editing && d["kind"] == "oauth" {
@@ -572,7 +598,22 @@ pub fn ProviderKeys(ctx: Ctx, provider_id: i64, on_changed: Callback<()>, #[prop
         let spec_name = up.trim().to_owned();
         let edit_spec_name = spec_name.clone();
         let remove_name=model.clone();let confirm_name=StoredValue::new(model.clone());let pending_name=model.clone();let note_name=StoredValue::new(model.clone());let alias_up=up.clone();
-        view!{<div class="policy-limits provider-model-mapping"><label class="account-field"><span>"上游模型名"</span><input required on:keydown=move|e|{if e.key()=="Enter"{e.prevent_default();}else if e.key()=="Escape"&&picker_open.get_untracked(){e.prevent_default();e.stop_propagation();picker_open.set(false);}} readonly=m["conflict"]==true prop:value=up on:change=move|e|draft.update(|d|d["models"][i]["upstream"]=json!(event_target_value(&e)))/></label><label class="account-field"><span>"本地映射名"</span><input id=format!("model-alias-{provider_id}-{i}") readonly=existing||m["conflict"]==true placeholder="留空沿用上游名称" prop:value=mapping on:change=move|e|draft.update(|d|d["models"][i]["model"]=json!(event_target_value(&e)))/></label><label class="account-check"><input type="checkbox" disabled=m["conflict"]==true prop:checked=m["enabled"]!=false on:change=move|e|draft.update(|d|d["models"][i]["enabled"]=json!(event_target_checked(&e)))/>"模型启用"</label><div class="account-actions"><button id=format!("add-model-alias-{provider_id}-{i}") type="button" class="ghost" aria-haspopup="dialog"
+        view!{<div class="policy-limits provider-model-mapping"><label class="account-field"><span>"上游模型名"</span><input required on:keydown=move|e|{if e.key()=="Enter"{e.prevent_default();}else if e.key()=="Escape"&&picker_open.get_untracked(){e.prevent_default();e.stop_propagation();picker_open.set(false);}} readonly=m["conflict"]==true prop:value=up on:change=move|e|draft.update(|d|d["models"][i]["upstream"]=json!(event_target_value(&e)))/></label><label class="account-field"><span>"本地映射名"</span><input id=format!("model-alias-{provider_id}-{i}") readonly=existing||m["conflict"]==true placeholder="留空沿用上游名称" prop:value=mapping on:change=move|e|draft.update(|d|d["models"][i]["model"]=json!(event_target_value(&e)))/></label><div class="provider-model-options">
+            <label class="account-check">
+                <input type="checkbox" disabled=m["conflict"]==true prop:checked=m["enabled"]!=false
+                    on:change=move|e|draft.update(|d|d["models"][i]["enabled"]=json!(event_target_checked(&e)))/>
+                "模型启用"
+            </label>
+            <label class="account-check">
+                <input type="checkbox" id=format!("model-vision-{provider_id}-{i}")
+                    disabled=m["conflict"]==true prop:checked=m["vision"]==true
+                    on:change=move|event| {
+                        draft.update(|d|d["models"][i]["vision"]=json!(event_target_checked(&event)));
+                        focus_model_control(format!("model-vision-{provider_id}-{i}"));
+                    }/>
+                "能看图"
+            </label>
+        </div><div class="account-actions"><button id=format!("add-model-alias-{provider_id}-{i}") type="button" class="ghost" aria-haspopup="dialog"
             disabled=m["conflict"]==true on:click=move |_| {
                 let upstream = alias_up.trim();
                 if upstream.is_empty() {
@@ -672,6 +713,39 @@ mod tests {
         );
     }
     #[test]
+    fn vision_can_change_independently_on_saved_reasoning_mapping() {
+        let original = vec![
+            json!({"model":"Codex-sol","upstream":"gpt-sol","enabled":true,"vision":false,"purpose":"reasoning"}),
+            json!({"model":"conflict","upstream":"conflict","enabled":true,"vision":true,"conflict":true}),
+        ];
+        let mut draft=json!({"label":"primary","kind":"api_key","models":original});
+        draft["models"][0]["vision"]=json!(true);
+        let body=scoped_payload(model_patch(payload(&draft,"",true).unwrap(),&original),true);
+        assert_eq!(body,json!({"models":[{"model":"Codex-sol","vision":true}]}));
+
+        let saved=api::rows(&draft,"models");
+        draft["models"][0]["vision"]=json!(false);
+        let body=scoped_payload(model_patch(payload(&draft,"",true).unwrap(),&saved),true);
+        assert_eq!(body,json!({"models":[{"model":"Codex-sol","vision":false}]}));
+
+        draft["models"][0]["vision"]=json!(true);
+        draft["models"][0]["enabled"]=json!(false);
+        let body=scoped_payload(model_patch(payload(&draft,"",true).unwrap(),&saved),true);
+        assert_eq!(body,json!({"models":[{"model":"Codex-sol","enabled":false}]}));
+    }
+    #[test]
+    fn new_mapping_only_declares_vision_when_set() {
+        let draft=json!({"label":"key","kind":"anonymous","models":[
+            {"model":"automatic","enabled":true},
+            {"model":"manual-on","enabled":true,"vision":true},
+            {"model":"manual-off","enabled":true,"vision":false}
+        ]});
+        let body=payload(&draft,"",false).unwrap();
+        assert!(body["models"][0].get("vision").is_none());
+        assert_eq!(body["models"][1]["vision"],true);
+        assert_eq!(body["models"][2]["vision"],false);
+    }
+    #[test]
     fn upstream_name_is_used_when_mapping_is_blank() {
         let b=payload(&json!({"label":"k","kind":"anonymous","models":[{"model":"","upstream":"vendor/model","enabled":true}]}),"",false).unwrap();
         assert_eq!(b["models"][0],json!({"model":"vendor/model","upstream":"","enabled":true}));
@@ -758,7 +832,7 @@ mod tests {
         remove_mapping(&mut draft,"vendor/a");choose_model(&mut draft,"vendor/a",true);
         let body=scoped_payload(model_patch(payload(&draft,"",true).unwrap(),&original),true);
         assert!(body.get("remove_models").is_none());
-        assert_eq!(body["models"],json!([{"model":"vendor/a","upstream":"","enabled":true}]));
+        assert_eq!(body["models"],json!([{"model":"vendor/a","enabled":true}]));
     }
     #[test]
     fn equivalent_alias_spelling_is_not_both_removed_and_updated() {

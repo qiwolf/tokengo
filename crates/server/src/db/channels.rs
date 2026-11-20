@@ -448,6 +448,9 @@ pub fn set_headers(conn: &Connection, sb: &SecretBox, id: ChannelId, headers: &[
 /// 整体替换一条渠道的模型名映射。
 pub fn set_models(conn: &Connection, id: ChannelId, models: &[ModelMapping]) -> Result<()> {
     require_llm_transport(conn, id)?;
+    let mut statement = conn.prepare("SELECT model_name FROM channel_models WHERE channel_id=?1 AND vision_manual_off=1")?;
+    let manually_off = statement.query_map([id.0], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
     if let Some(old)=get(conn,id)? {
         let mut existing=old.models;
         let mut desired=models.to_vec();
@@ -456,7 +459,9 @@ pub fn set_models(conn: &Connection, id: ChannelId, models: &[ModelMapping]) -> 
         if existing.len()==desired.len() && existing.iter().zip(&desired).all(|(a,b)|a.model==b.model && a.upstream==b.upstream && a.drop_fields==b.drop_fields) {
             for (a,b) in existing.iter().zip(&desired) {
                 if a.enabled!=b.enabled {conn.execute("UPDATE channel_models SET enabled=?3 WHERE channel_id=?1 AND model_name=?2",params![id.0,b.model,b.enabled as i64])?;}
-                if a.vision!=b.vision {set_model_vision(conn,id,&b.model,b.vision)?;}
+                if a.vision!=b.vision && !manually_off.contains(&b.model) {
+                    set_model_vision(conn,id,&b.model,b.vision)?;
+                }
             }
             super::catalog::adopt_vision(conn,id)?;
             super::policy::sync_order(conn)?;
@@ -466,15 +471,16 @@ pub fn set_models(conn: &Connection, id: ChannelId, models: &[ModelMapping]) -> 
     conn.execute("DELETE FROM channel_models WHERE channel_id = ?1", [id.0])?;
     for m in models {
         conn.execute(
-            "INSERT INTO channel_models (channel_id, model_name, upstream_model, vision, drop_fields, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO channel_models (channel_id, model_name, upstream_model, vision, drop_fields, enabled, vision_manual_off)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id.0,
                 m.model.trim(),
                 m.upstream,
-                m.vision as i64,
+                m.vision && !manually_off.contains(m.model.trim()),
                 m.drop_fields_text(),
-                m.enabled as i64
+                m.enabled as i64,
+                manually_off.contains(m.model.trim()),
             ],
         )?;
     }
@@ -512,6 +518,22 @@ pub fn set_model_vision(
         )));
     }
     Ok(n)
+}
+
+/// Explicit Off blocks future catalog hints and background probes for this mapping.
+pub fn set_manual_model_vision(conn: &Connection, id: ChannelId, model: &str, vision: bool) -> Result<usize> {
+    require_llm_transport(conn, id)?;
+    Ok(conn.execute(
+        "UPDATE channel_models SET vision=?3,vision_manual_off=NOT ?3 WHERE channel_id=?1 AND model_name=?2",
+        params![id.0, model.trim(), vision],
+    )?)
+}
+
+pub fn vision_manually_disabled(conn: &Connection, id: ChannelId, model: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT vision_manual_off FROM channel_models WHERE channel_id=?1 AND model_name=?2",
+        params![id.0, model.trim()], |row| row.get(0),
+    ).optional()?.unwrap_or(false))
 }
 
 #[cfg(test)]

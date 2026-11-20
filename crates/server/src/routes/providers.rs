@@ -512,11 +512,15 @@ async fn credentials_create(
     }
 
     let mut models = Vec::new();
+    let mut configured_vision = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for m in body.models {
         let name = model(&m.model)?;
         if !seen.insert(tokengo_shared::normalize_model_name(&name)) {
             return Err(ApiError::bad_request("模型不能重复"));
+        }
+        if let Some(vision) = m.vision {
+            configured_vision.push((name.clone(), vision));
         }
         models.push(channels::ModelMapping {
             model: name,
@@ -611,7 +615,11 @@ async fn credentials_create(
    let headers=crate::upstream::opencode_go_default_headers(&url);
    if !headers.is_empty(){channels::set_headers(c,&s.secrets,source,&headers)?;}
   }
-  channels::set_models(c,source,&models)?;providers::set_membership(c,source.0,Some(id))?;
+  channels::set_models(c,source,&models)?;
+  for (model, vision) in &configured_vision {
+      channels::set_manual_model_vision(c,source,model,*vision)?;
+  }
+  providers::set_membership(c,source.0,Some(id))?;
   // Inherit declared protocol semantics, not another account's credentials or headers.
   let first:Option<i64>=c.query_row("SELECT channel_id FROM provider_connections WHERE provider_id=?1 AND channel_id<>?2 AND (?3=0 OR channel_id IN (SELECT id FROM channels WHERE base_url=?4)) ORDER BY channel_id LIMIT 1",rusqlite::params![id,source.0,is_local,url],|r|r.get(0)).optional()?;
   if let Some(template)=first{crate::protocol_config::save(c,source.0,&crate::protocol_config::load(c,template)?)?;}
@@ -766,9 +774,7 @@ async fn credentials_update(
                     if let Some(enabled) = m.enabled {
                         target.enabled = enabled;
                     }
-                    if let Some(vision) = m.vision {
-                        target.vision = vision;
-                    }
+                    let target_name = target.model.clone();
                     if let Some(fields) = &m.drop_fields {
                         target.drop_fields = channels::ModelMapping::drop_fields_from_text(fields);
                     }
@@ -778,6 +784,9 @@ async fn credentials_update(
                         crate::oauth_external::validate_bound_models(c,account,&names).map_err(|_|db::DbError::Other("OAuth模型目录与供应方协议尚未匹配，请重新读取目录".into()))?;
                     }
                     channels::set_models(c, source.id, &mappings)?;
+                    if let Some(vision) = m.vision {
+                        channels::set_manual_model_vision(c, source.id, &target_name, vision)?;
+                    }
                 }
             }
         }

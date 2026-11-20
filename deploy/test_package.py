@@ -27,6 +27,7 @@ SINGLE_MIGRATIONS={
     '46':'usage_time.sql',
     '47':'currency_units.sql',
     '50':'model_specification_catalog.sql',
+    '51':'channel_vision_manual_off.sql',
 }
 COMPOSED_MIGRATIONS={
     '45':('query_performance.sql','model_invocation_totals.sql'),
@@ -86,7 +87,7 @@ class PackageTests(unittest.TestCase):
         schema=(SOURCE_ROOT/'crates/server/src/db/schema.rs').read_text()
         latest=max(map(int,re.findall(r'^\s*\((\d+),',schema,re.MULTILINE)))
         self.assertEqual(manifest['schema_version'],latest)
-        self.assertEqual(latest,50,'a new migration requires a deliberate packaging-contract update')
+        self.assertEqual(latest,51,'a new migration requires a deliberate packaging-contract update')
         self.assertEqual(manifest['commit'],COMMIT)
         self.assertEqual(manifest['target'],'x86_64-unknown-linux-gnu')
         self.assertEqual(set(manifest['migrations']),set(SINGLE_MIGRATIONS)|set(COMPOSED_MIGRATIONS))
