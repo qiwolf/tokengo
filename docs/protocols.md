@@ -32,9 +32,9 @@ DeepSeek 原生 Responses 的渠道 base 为 `https://api.deepseek.com`，由网
 
 ## 来源上下文上限与明文推理
 
-来源的 `protocols` JSON 可声明成对的正整数 `max_input_tokens` / `max_output_tokens`，用于普通 API 来源独立于价格的输入/输出上限。原生不透明历史、音频及需要 token 限额的图像，在启用 TPM 时按可用完整输入上限保守预占；无 TPM 且窗口未知时可按 JSON 估算转发，不要求零价格解锁。本地费用预算门限已取消；未定价金额保留未知，与免费分开。修改能力或上限会改变来源代次。
+来源的 `protocols` JSON 可配置成对的正整数 `max_input_tokens` / `max_output_tokens`，作为独立于价格的本地输入准入/输出预留边界；它们不是上游原生 API 字段的能力声明。执行时区分显式配置、有效目录声明及精确官方合同的适用兜底，不能把这些字段与原生cap或价格用量参考互换。原生不透明历史、音频及需要 token 限额的图像，在启用 TPM 时按可用完整输入上限保守预占；无 TPM 且窗口未知时可按 JSON 估算转发，不要求零价格解锁。本地费用预算门限已取消；未定价金额保留未知，与免费分开。修改能力或上限会改变来源代次。
 
-两个数是独立的绝对上限，并不保证能同时装入供应商的联合上下文窗口。比如官方 DeepSeek 给出1M联合上下文和384K最大输出；完整输入上限可保守声明1048576、输出393216，但不能称其可同时容纳1M输入加384K输出。原生参数能力仍依供应商合同；[官方模型上限](https://api-docs.deepseek.com/quick_start/pricing/)应在配置时复核。
+本地成对配置不保证输入与输出能同时装入供应方的联合上下文窗口，也不证明来源支持相同数值的原生参数。供应方文档中的联合窗口、独立输入限制、单步生成上限和总输出预留分别核对；不能由一个较大配置值推出账号容量。客户端可读取`GET /v1/models`的`data[].model_parameters`，区分原生`output_parameters`、目录`source_limits`、本地`admission_bounds`和非cap的`usage_references`。这是可选扩展，第三方客户端可能忽略，完整字段与未知/多来源边界见[模型参数说明](model-parameters.md)。
 
 Chat↔Responses 可精确保留明文推理：Chat `reasoning_content` 与 Responses `reasoning.content` 中的 `reasoning_text` 对应，不伪装为摘要。支持一段位于文本/工具之前的明文推理，含流式、用量和工具结果回放；摘要、加密内容、签名及无法表示的交错顺序仍拒绝。跨协议回放到 Chat 时还需来源显式声明 `chat_reasoning_replay:true`（要求 native 包含 chat），因为源会输出该字段不代表接受助手历史中的该字段。原生 Chat 透传不受此转换声明限制。
 

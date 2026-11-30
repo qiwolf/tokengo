@@ -18,6 +18,14 @@
 
 第三方转发、自建兼容服务和未知供应商不套用官方来源规则。它们明确声明的none仍按声明提供，也可通过每模型推理参数人工确认；其原生字段语义由实际服务商合同决定。
 
+## 千问官方 Chat 的文档补充
+
+`https://maas.qianwenaiapi.com/compatible-mode/v1`和`https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1`使用精确官方地址识别。对已收录的Qwen3.8 Max/Flash与Qwen4 Max等精确Chat型号，没有目录档位或目录仅为默认未知时，可从已记录的官方合同补充档位；已有来源和以后新建来源共用规则。相似域名、未知型号、过期/冲突或明确不支持的目录不据此获得能力，显式`native`档案及管理员覆盖保留。
+
+Qwen3.8 Max/Flash活跃档位为`low/medium/xhigh`，Qwen4 Max为`low/high/xhigh`；`none`是关闭思考兼容值。依据单独保存在`documented_levels`，不写成`upstream_levels`，也不注入服务商默认或改写原始目录。原生兼容别名按型号处理，不能把Qwen4原生`high`误当成Qwen3.8的`xhigh`别名。
+
+已匹配的Chat合同将显式`none`适配为`enable_thinking:false`，不能删除关闭意图后改成活跃默认。`reasoning_effort`与`thinking_budget`互斥；指定Token Plan端点和已实测三个型号的`enable_thinking:false`/非`none` effort冲突会在出站前拒绝。这不是所有DashScope产品或协议的一般限制，Qwen4也不因此获得原生Messages/Responses合同。完整输出语义、API参数与证据边界见[模型参数说明](model-parameters.md)及[千问专项](maintenance/qwen-auto-parameters-20261130/README.md)。
+
 ## 协议语义
 
 |来源|Responses|Chat|Messages|

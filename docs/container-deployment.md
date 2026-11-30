@@ -1,8 +1,18 @@
 # 容器部署与分发
 
-本文当前面向已正式发行的 **[v0.34.0-qiwolf.32](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.32)**，Cargo **0.34.0**、数据库 **schema47**；精确 main CI、九项公开资产及匿名 GHCR/离线同镜像独立验收通过，见[版本说明](releases/v0.34.0-qiwolf.32.md)和[发行收据](acceptance/2026-11-14-qiwolf32-release/README.md)。上一公开版为 qiwolf.31/schema45。从 schema45 升级依次应用时间索引与币种/数量计价迁移，需预留维护窗口和磁盘空间；旧数字标为 USD 保留，新数据默认 CNY。完整步骤见[原生与共用迁移合同](deployment.md#schema47升级与回退)。更换镜像前关闭流量、排空请求及结算队列，再一致备份整个数据卷、原主密钥、billing-outbox/dead-letter 与配置。不能用旧镜像直接写 schema47，也不能在恢复流量后用旧卷覆盖新账。安装不自动修改反代、路由、来源与价格。
+截至2026-12-01，最近已核实的正式版为 **[v0.34.0-qiwolf.35](releases/v0.34.0-qiwolf.35.md)**（schema50），见[发行收据](acceptance/2026-11-20-qiwolf35-release/README.md)。**[v0.34.0-qiwolf.36](releases/v0.34.0-qiwolf.36.md)**（schema51）正在发行准备；最终源码CI、标签工作流及公开制品验收完成前，不将其视为已发布包。现网schema51专项运行补丁的验收不替代.36包验收，结果见[验收状态](acceptance-status.md)。标签和包内文档保留打包时快照，后补状态维护于main与Release正文，不移动既有标签。
 
-标签和包内文档保留构建时准备快照，最终状态后补于 main 与 Release 正文，不移动标签。公开容器已验证 Key 加密、重启与保留同卷重建、schema47；Compose 仅执行 config，未 Compose up，未访问生产、调用真实模型或重做公开资产浏览器交互。
+本版新增原生协议视觉探测、Key模型“能看图”独立设置、Responses完成态自定义工具输出识别、千问精确端点自动匹配与上下文/输出联动，以及用户/管理员参数面板和授权API扩展。参数来源、未知值、用量参考及本地预留的区别见[模型参数API](model-parameters.md)；具体旧补丁验收与未测边界见[.36版本说明](releases/v0.34.0-qiwolf.36.md)。安装不会自动修改来源、价格、路由、反代或调用方参数。
+
+## 本版数据卷升级
+
+.36从schema50迁移至51，为`channel_models`新增默认0的`vision_manual_off`列；明确关闭视觉后保留人工决定，目录与自动探测不得重新开启。早期schema依次迁移，已是schema51的运行补丁不重跑。共用维护、迁移与回退合同见[原生部署schema51说明](deployment.md#schema51升级与回退)。
+
+更新前关闭流量、排空请求和结算队列，停止容器后备份完整卷、原主密钥、outbox/dead-letter、Compose及旧镜像身份；不得`down -v`。新镜像启动后核对版本、schema51、readyz、Key认证、人工视觉关闭刷新保留和授权模型参数。旧镜像即使可以启动也未必保留新语义；恢复流量后不能用旧卷覆盖新增账务。正式.36镜像、离线包及其运行验收仍待发行流程完成。
+
+历史版本说明：**[v0.34.0-qiwolf.32](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.32)**，Cargo **0.34.0**、数据库 **schema47**；精确 main CI、九项公开资产及匿名 GHCR/离线同镜像独立验收通过，见[版本说明](releases/v0.34.0-qiwolf.32.md)和[发行收据](acceptance/2026-11-14-qiwolf32-release/README.md)。上一公开版为 qiwolf.31/schema45。从 schema45 升级依次应用时间索引与币种/数量计价迁移，需预留维护窗口和磁盘空间；旧数字标为 USD 保留，新数据默认 CNY。完整步骤见[原生与共用迁移合同](deployment.md#schema47升级与回退)。更换镜像前关闭流量、排空请求及结算队列，再一致备份整个数据卷、原主密钥、billing-outbox/dead-letter 与配置。不能用旧镜像直接写 schema47，也不能在恢复流量后用旧卷覆盖新账。安装不自动修改反代、路由、来源与价格。
+
+以下为.32历史公开容器验收，不是.36结果：已验证 Key 加密、重启与保留同卷重建、schema47；Compose 仅执行 config，未 Compose up，未访问生产、调用真实模型或重做公开资产浏览器交互。
 
 历史公开版 **[v0.34.0-qiwolf.17](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.17)**，发行源码`0aced3ddbdcc`，Cargo0.34.0/schema40。包含Luna与DeepSeek推理关闭的可分发兼容、目录effort解析与原生thinking关闭控制，并保留移动端模型分类/筛选紧凑布局。兼容限定已核实的官方来源和精确型号；冲突拒绝，管理员手工列表及默认值保留，客户端显式参数优先，第三方不自动套用。[精确main CI](https://github.com/qiwolf/tokengo/actions/runs/40159567667)和[发布流程](https://github.com/qiwolf/tokengo/actions/runs/40159639375)成功；9个公开资产、匿名GHCR拉取、配套原生/容器生命周期及Key验收通过。build-test完整工作区Rust **1253通过、0失败、3忽略**，Python三组分别13、6、3项，重复覆盖不累加。见[版本说明](https://github.com/qiwolf/tokengo/blob/main/docs/releases/v0.34.0-qiwolf.17.md)与[发布记录](https://github.com/qiwolf/tokengo/blob/main/docs/acceptance/2026-10-25-qiwolf17-release/README.md)。标签及包内文档为构建快照，后补收据维护于main与Release页面，不移动已发布标签。
 
@@ -26,15 +36,17 @@ Key恢复材料复用现有AES-256-GCM密文字段；升级备份必须同时保
 
 从同一 Release 下载 `compose.yaml`、`container.env.example`。qiwolf.7 起的发布配置直接写入固定提交的 `image: ghcr.io/qiwolf/tokengo:sha-<完整SHA>`，不包含源码 `build`；在 1Panel 等面板中只导入该 Compose 即可确定镜像，不依赖隐藏的 `.env`。源码仓库根目录的 Compose 仍用于源码构建，不能与发布配置混淆。
 
-已发布的 qiwolf.6 及更早附件使用源码模板 `image: ${TOKENGO_IMAGE:-tokengo:local}`，没有配套 `.env` 时会退回本地构建标签；这不表示 GHCR 镜像没有版本标签。在面板中使用这些旧附件时，将 `image:` 行直接改为下列明确版本，并移除 `build:` 配置；命令行也可复制 `container.env.example` 为 `.env` 并修改其中 `TOKENGO_IMAGE`：
+已发布的 qiwolf.6 及更早附件使用源码模板 `image: ${TOKENGO_IMAGE:-tokengo:local}`，没有配套 `.env` 时会退回本地构建标签；这不表示 GHCR 镜像没有版本标签。在面板中使用这些旧附件时，将 `image:` 行直接改为下列最近已核实正式版本（.35/schema50），并移除 `build:` 配置；命令行也可复制 `container.env.example` 为 `.env` 并修改其中 `TOKENGO_IMAGE`：
 
 ```yaml
 services:
   tokengo:
-    image: ghcr.io/qiwolf/tokengo:v0.34.0-qiwolf.6
+    image: ghcr.io/qiwolf/tokengo:v0.34.0-qiwolf.35
 ```
 
-保留原配置中其余端口、数据卷及安全设置；使用旧变量模板的命令行部署则在 `.env` 中设置 `TOKENGO_IMAGE=ghcr.io/qiwolf/tokengo:v0.34.0-qiwolf.6`。
+保留原配置中其余端口、数据卷及安全设置；使用旧变量模板的命令行部署则在 `.env` 中设置 `TOKENGO_IMAGE=ghcr.io/qiwolf/tokengo:v0.34.0-qiwolf.35`。
+
+本版.36尚待发行；发布并核实后改用.36同一Release配套的Compose、镜像摘要及数据迁移步骤。不要把.35示例当作已包含.36功能，也不要将schema51数据卷直接交给.35继续写入。
 
 然后在包含这两个配置文件的目录执行：
 

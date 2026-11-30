@@ -1,8 +1,12 @@
 # Linux x86_64 私有站部署与回滚
 
-本文当前面向已正式发行的 **[v0.34.0-qiwolf.32](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.32)**，Cargo **0.34.0**、数据库 **schema47**。精确 main CI 与九项公开资产独立验收通过，见[版本说明](releases/v0.34.0-qiwolf.32.md)和[发行收据](acceptance/2026-11-14-qiwolf32-release/README.md)。上一公开版为 qiwolf.31/schema45；旧发行与维护收据保留原事实。安装不会自动修改来源、价格、路由、反代或调用方参数；既有[可信反代来源IP指南](reverse-proxy-client-ip.md)继续适用。
+截至2026-12-01，最近已核实的正式版为 **[v0.34.0-qiwolf.35](releases/v0.34.0-qiwolf.35.md)**（schema50），见[发行收据](acceptance/2026-11-20-qiwolf35-release/README.md)。**[v0.34.0-qiwolf.36](releases/v0.34.0-qiwolf.36.md)**（schema51）正在发行准备；最终源码CI、标签工作流及公开制品验收完成前，不将其视为已发布包。现网schema51专项运行补丁的验收不替代.36包验收，结果见[验收状态](acceptance-status.md)。标签和包内文档保留打包时快照，后补状态维护于main与Release正文，不移动既有标签。
 
-标签和包内文档是构建时准备快照，最终状态后补于 main 与 Release 正文，不移动标签。公开包已验证原生/容器 schema47、CLI/WASM 与 Key 重启持久化；Compose 仅 config，未因此部署生产、调用真实模型或重做公开资产浏览器交互。
+本版新增原生协议视觉探测、Key模型“能看图”独立设置、Responses完成态自定义工具输出识别、千问精确端点自动匹配与上下文/输出联动，以及用户/管理员参数面板和授权API扩展。参数来源、未知值、用量参考及本地预留的区别见[模型参数API](model-parameters.md)；具体旧补丁验收与未测边界见[.36版本说明](releases/v0.34.0-qiwolf.36.md)。安装不会自动修改来源、价格、路由、反代或调用方参数。
+
+历史版本说明：**[v0.34.0-qiwolf.32](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.32)**，Cargo **0.34.0**、数据库 **schema47**。精确 main CI 与九项公开资产独立验收通过，见[版本说明](releases/v0.34.0-qiwolf.32.md)和[发行收据](acceptance/2026-11-14-qiwolf32-release/README.md)。上一公开版为 qiwolf.31/schema45；旧发行与维护收据保留原事实。安装不会自动修改来源、价格、路由、反代或调用方参数；既有[可信反代来源IP指南](reverse-proxy-client-ip.md)继续适用。
+
+以下为.32历史公开包的验收范围，不是.36结果：原生/容器 schema47、CLI/WASM 与 Key 重启持久化；Compose 仅 config，未因此部署生产、调用真实模型或重做公开资产浏览器交互。
 
 历史公开版 **[v0.34.0-qiwolf.15](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.15)**，发行源码`c3ecd31250f0`，Cargo0.34.0/schema40。统一控制台、系统设置分组和关键弹窗，修正表单、聚焦与错误状态样式；没有业务接口或数据库迁移变更。本地合并后的原生/WASM构建及原生/容器测试通过；精确main CI和发行流程已成功，9个附件与GHCR镜像已公开。已验收UI完成284项有效浏览器检查。标签/包内文档为构建快照，后补收据维护于main和Release页面。见[版本说明](releases/v0.34.0-qiwolf.15.md)与[发布记录](acceptance/2026-10-25-qiwolf15-release/README.md)。
 
@@ -20,7 +24,17 @@ Key恢复材料复用现有AES-256-GCM密文字段；升级备份必须同时保
 
 历史公开分发 **[v0.34.0-qiwolf.8](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.8)**，功能schema40，新增共享向量/重排回退、逐来源续验、回收站与服务授权；发行源码 `ca008c7acfcc53d49c5c59670dd123fc28c37a5b`；[Rust/WASM CI](https://github.com/qiwolf/tokengo/actions/runs/39835960738)与[打包发布](https://github.com/qiwolf/tokengo/actions/runs/39837203892)通过。Linux x86_64 原生包与 linux/amd64 容器已公开，9个资产匿名下载校验、GHCR按摘要匿名拉取、无.env的Compose启动以及原生/容器实际运行和重启/同卷重建通过。见[本版说明](releases/v0.34.0-qiwolf.8.md)和[验收状态](acceptance-status.md)。上一公开版 [v0.34.0-qiwolf.7](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.7) 对应 `684fa862c64bab5b16c438b7fb8db03295c5b8f4`、schema39，修复容器交付配置。安装包不会自动创建私有路由或切换调用方；[通用透传与MinerU](passthrough-development.md)仍限已实现的同步链路。由schema39升级前须一致备份数据库、主密钥和旧程序，不能用旧程序直接打开schema40数据库。
 
+## schema51升级与回退
+
+从.35/schema50升级到.36时，迁移51为`channel_models`新增`vision_manual_off INTEGER NOT NULL DEFAULT 0`，约束为0/1。旧映射默认0，继续允许既有自动视觉探测；管理员明确关闭“能看图”后保存人工关闭标记，目录刷新或自动探测不能覆盖该决定。已处于schema51的运行补丁实例不会重复应用迁移。schema47等更早版本由同提交程序按既有迁移顺序升级，49/50涉及模型规格与目录；不要手工插入迁移记录或把保留编号48当成缺失错误。
+
+升级前关闭新入口并排空请求/结算补写，停服后一致备份DB及WAL/SHM、原主密钥、outbox/dead-letter、配置、Web与旧程序。使用下文同提交包验证与`upgrade`流程，或以相同运行身份、数据库路径和环境运行`tokengo-server --migrate-only`后正常启动。程序与Web须配套，读回`schema_migrations`最大版本51、版本身份、readyz、登录/Key权限、“能看图”保存刷新与人工关闭保留，以及`/v1/models`授权参数；健康200不代替实际模型调用。
+
+历史视觉专项曾验证旧二进制在schema51恢复就绪，但不能由此保证所有旧版功能保留人工关闭语义。需要回退时先保全上线后的新增账务和配置；维护窗口内失败可按下文脚本恢复同一停服快照，恢复流量后不能直接覆盖旧数据库或卷。schema47及更早升级还需遵守下节历史币种迁移的数据合同。
+
 ## schema47升级与回退
+
+本节保留.31→.32的历史迁移合同；当前.36最终目标为schema51，以下版本47核对步骤只适用于该历史中间阶段。
 
 从 qiwolf.31/schema45 升级会依次应用 46（时间范围汇总索引）与 47（币种、数量单位价格和账本字段、按币种历史消费表）。迁移为旧价格、旧账本与旧消费统计明确标记 USD，原数字不换算；新增价格与账默认 CNY，页面汇率展示不改历史账本。已有 schema47 的指定生产补丁实例不会重跑迁移。价格生命周期与来源发现使用 settings，不新增 schema48。
 

@@ -61,7 +61,10 @@ Provider为`{id,name,enabled,connection_ids,models:[{name,visible,global_enabled
 
 GET /api/model-routes保留所有原字段，新增visible及sources：`{connection_id,connection_name,provider_id,provider_name,provider_enabled,connection_enabled,model_enabled,reasoning}`。declared_by保留所有声明映射，routed是最终全局可用事实；UI可以展示停用项以恢复。兼容旧alias可显式设visible=false，从/v1/models和auto排除，但直接请求继续可用；名称本身不被用于推断档位或隐藏规则。
 
-ReasoningCapabilities字段为`{status,levels,source,reason,default_effort,configured_default,manual_levels}`。按每个连接+logical读取，不把多个来源档位求并集冒充所有来源都支持。目录真实声明或明确人工声明才可生成levels；单独boolean reasoning不推断low/high。默认仅在客户端未传原生参数时补充，配置null表示沿供应商默认；Chat reasoning_effort与Responses reasoning.effort由受测转换器处理。不通过模型名后缀选择推理档位，无法表示的协议语义仍拒绝。旧OAuth连接级low/medium/high绑定枚举保留兼容；新档位默认通过mapping配置，不重建OAuth账号或表。
+ReasoningCapabilities包含`status`、`levels`、`source`、`reason`、`default_effort`、`configured_default`、`manual_levels`，并以`upstream_levels`、`documented_levels`、`verified_levels`、`compatibility_levels`区分依据。按每个连接+logical读取，不把多个来源档位求并集冒充所有来源都支持。档位可来自有效目录声明、精确官方来源/型号合同的文档补充或明确人工设置；文档补充不伪装成目录声明或当前账号实测。过期、冲突和明确不支持的目录不被兜底覆盖；单独boolean reasoning不推断low/high。默认仅在客户端未传原生参数时补充，配置null表示沿供应商默认；Chat reasoning_effort与Responses reasoning.effort由受测转换器处理。不通过模型名后缀选择推理档位，无法表示的协议语义仍拒绝。旧OAuth连接级low/medium/high绑定枚举保留兼容；新档位默认通过mapping配置，不重建OAuth账号或表。
+
+千问官方`maas.qianwenaiapi.com/compatible-mode/v1`与`token-plan.maas.qianwenaiapi.com/compatible-mode/v1`已纳入精确自动识别；已有及新建来源共用已收录型号规则，显式参数档案覆盖仍保留。不凭相似域名、家族或未来型号名推断能力。普通用户、Key及管理员参数展示与来源差异见[模型参数与客户端配置](model-parameters.md)。
+
 
 本轮不迁移或重写历史账本/价格/密钥/连接ID、不做真实供应商推理验收。新增能力的实际回归与部署状态另见交付证据。
 
