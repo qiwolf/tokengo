@@ -1,5 +1,7 @@
 # TokenGo
 
+2026-11-30 模型参数首屏入口与连续明细修正 [Details](docs/maintenance/user-model-parameters-visibility-20261130/README.md).
+
 2026-11-30 用户模型参数面板与客户端 API：[实现与验收](docs/maintenance/user-model-parameters-20261130/README.md)。
 
 2026-11-30 千问上下文及最大输出联动：[实现与验收范围](docs/maintenance/qwen-context-output-20261130/README.md)。
