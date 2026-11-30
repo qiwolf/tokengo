@@ -272,10 +272,11 @@ fn kind_source_label(source: &str) -> &'static str {
     }
 }
 
-// Polling must not replace the card DOM while its editor/detail dialog is open.
+// Polling must not replace the card DOM while its editor/detail dialog or
+// parameter popover is open.
 // Check again after the request to cover opening a dialog during an in-flight poll.
 fn model_details_open() -> bool {
-    web_sys::window().and_then(|w|w.document()).and_then(|d|d.query_selector(".compact-model-dialog[open]").ok().flatten()).is_some()
+    web_sys::window().and_then(|w|w.document()).and_then(|d|d.query_selector(".compact-model-dialog[open], .model-parameter-inline .model-parameter-panel:not([hidden])").ok().flatten()).is_some()
 }
 
 /// Independent access control: compatibility hiding does not revoke direct-call rights.
