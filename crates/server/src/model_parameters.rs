@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde_json::{json,Value};
 
 pub(crate) fn unknown(dynamic:bool)->Value {
-    json!({"kind":null,"protocol":null,"protocols":[],"usage_references":{"input_tokens":null,"output_tokens":null},"metrics":{},
+    json!({"kind":null,"protocol":null,"protocols":[],"context_limits":{"manual":null,"source_declared":null},"usage_references":{"input_tokens":null,"output_tokens":null},"metrics":{},
         "source_limits":{"max_input_tokens":null,"max_output_tokens":null},"admission_bounds":{"max_input_tokens":null,"max_output_tokens":null},
         "output_parameters":[],"source_variants":[],"context_window":null,"max_input_tokens":{"thinking_on":null,"thinking_off":null},
         "output_limits":{"max_tokens":{"thinking_on":null,"thinking_off":null,"semantics":null},"max_completion_tokens":{"thinking_on":null,"thinking_off":null,"semantics":null}},
@@ -56,7 +56,7 @@ fn for_scope(c:&Connection,auth:Option<&AuthContext>,route:&NameRoute,all:&[chan
         let mut variants=Vec::new();
         for row in &rows {
             let mut variant=serde_json::Map::new();
-            for key in ["protocol","protocols","kind","context_window","context_evidence","max_input_tokens","output_limits","output_parameters","source_limits","admission_bounds","usage_references","metrics","reasoning","evidence"] {
+            for key in ["protocol","protocols","kind","context_window","context_limits","context_evidence","max_input_tokens","output_limits","output_parameters","source_limits","admission_bounds","usage_references","metrics","reasoning","evidence"] {
                 variant.insert(key.to_owned(),row[key].clone());
             }
             let variant=Value::Object(variant);
@@ -87,6 +87,7 @@ fn for_mapping(c:&Connection,channel:&channels::ChannelRow,mapping:&channels::Mo
     let caps=crate::reasoning_capabilities::for_loaded_mapping(c,channel.id.0,mapping)?;
     let mut result=unknown(false);
     result["context_window"]=json!(context);
+    result["context_limits"]=json!({"manual":manual,"source_declared":declared});
     let catalog_kind=catalog.iter().filter_map(|entry|entry.kind.as_deref()).filter(|kind|matches!(*kind,"chat"|"embeddings"|"rerank"|"image"|"video"|"audio"|"asr"|"tts"|"tools")).next();
     let recorded_kind=db::kinds::get(c,&mapping.model)?.map(|entry|entry.kind.as_str().to_owned()).filter(|kind|!kind.is_empty()&&kind!="unknown");
     result["kind"]=json!(specification.as_ref().map(|spec|spec.kind.as_str()).filter(|kind|*kind!="unknown").or(recorded_kind.as_deref()).or(catalog_kind).or(on.map(|_|"chat")));
@@ -113,6 +114,9 @@ fn for_mapping(c:&Connection,channel:&channels::ChannelRow,mapping:&channels::Mo
             || specification.as_ref().is_some_and(|spec|spec.origin=="maintained") {"multiple_sources"}else{"official_documentation"}
     }else if context.is_some(){context_source}else if caps.source=="user_confirmed"{"manual"}else if caps.status=="supported"{"source_declared"}else{"unknown"};
     let mut constraints=Vec::<String>::new();
+    if let (Some(manual),Some(declared))=(manual,declared) {
+        if manual>declared {constraints.push("人工上下文设置高于来源目录声明；当前配置不代表供应方保证可用的窗口，手工配置客户端时应核对来源声明。".into());}
+    }
     if let (Some(on),Some(off))=(on,off){
         let on_execution=crate::routes::model_limits::effective_context_for_request(c,channel.id.0,&mapping.model,upstream,config.context_bounds(),Some(&ctx),&json!({"enable_thinking":true}))?;
         let off_execution=crate::routes::model_limits::effective_context_for_request(c,channel.id.0,&mapping.model,upstream,config.context_bounds(),Some(&ctx),&json!({"enable_thinking":false}))?;
@@ -276,6 +280,11 @@ mod generic_projection_tests {
         let p=projected(&c,id);assert_eq!(p["context_window"],500000);
         assert_eq!(p["admission_bounds"],json!({"max_input_tokens":922000,"max_output_tokens":128000}));
         assert_eq!(p["output_parameters"],json!([]));assert!(p["max_input_tokens"]["thinking_on"].is_null());
+        c.execute("INSERT INTO channel_context_overrides(channel_id,upstream_model,context_window) VALUES(?1,'gpt-6.1-sol',1050000)",[id]).unwrap();
+        let overridden=projected(&c,id);
+        assert_eq!(overridden["context_window"],1050000);
+        assert_eq!(overridden["context_limits"],json!({"manual":1050000,"source_declared":500000}));
+        assert!(overridden["constraints"].as_array().unwrap().iter().any(|text|text.as_str().unwrap().contains("高于来源目录")));
         let relay=parameter_contracts::Context{base_url:"https://relay.invalid/v1",model:"deepseek-flash",protocol:Protocol::Chat,api_version:None,is_oauth:false,profile_override:Some("deepseek")};
         assert_eq!(documented_output_parameters(&relay),json!([]));
     }

@@ -72,6 +72,11 @@ fn metric_line(name: &str, metric: &Value) -> Option<(String, String)> {
 
 fn single_parameter_lines(p: &Value) -> Vec<(String, String)> {
     let mut lines = vec![("上下文窗口".into(), tokens(&p["context_window"]))];
+    if positive(&p["context_limits"]["manual"]).is_some() && positive(&p["context_limits"]["source_declared"]).is_some()
+        && p["context_limits"]["manual"] != p["context_limits"]["source_declared"] {
+        lines.push(("人工上下文设置".into(),tokens(&p["context_limits"]["manual"])));
+        lines.push(("来源上下文声明".into(),tokens(&p["context_limits"]["source_declared"])));
+    }
     let kind = p["kind"].as_str().unwrap_or("unknown");
     let generation = !matches!(kind, "embeddings" | "rerank" | "tools" | "audio" | "asr" | "tts" | "image" | "video");
     if kind != "unknown" && !kind.is_empty() {
@@ -251,6 +256,12 @@ pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=fa
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn manual_context_does_not_hide_a_smaller_source_window() {
+        let lines=parameter_lines(&json!({"context_window":1050000,"context_limits":{"manual":1050000,"source_declared":500000}}));
+        assert!(lines.contains(&("人工上下文设置".into(),"1050000 Token".into())));
+        assert!(lines.contains(&("来源上下文声明".into(),"500000 Token".into())));
+    }
     #[test]
     fn manual_configuration_distinguishes_modes_and_answer_only_caps() {
         let lines=parameter_lines(&json!({"context_window":1000000,"max_input_tokens":{"thinking_on":983616,"thinking_off":991808},"output_limits":{"max_tokens":{"thinking_on":131072,"thinking_off":131072,"semantics":"answer_only"},"max_completion_tokens":{"thinking_on":131072,"thinking_off":131072,"semantics":"total_output"}},"reasoning":{"levels":["none","high"],"effort_wire":"reasoning_effort"},"evidence":{"source":"official_documentation"}}));
