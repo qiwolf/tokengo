@@ -1,5 +1,7 @@
 # TokenGo
 
+2026-11-30: User model parameters and client API. [Implementation and acceptance](docs/maintenance/user-model-parameters-20261130/README.md).
+
 2026-11-30: Qwen context and output-limit linkage. [Implementation and acceptance](docs/maintenance/qwen-context-output-20261130/README.md).
 
 2026-11-30: deployed automatic contract matching for official Qwen platform endpoints. [Implementation and acceptance](docs/maintenance/qwen-auto-parameters-20261130/README.md). Existing public tags and assets remain unchanged.

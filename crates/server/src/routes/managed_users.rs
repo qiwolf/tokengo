@@ -325,10 +325,13 @@ async fn own_keys(
         policy_version: String::new(),
     };
     let mut models = Vec::new();
-    for m in model_routes::servable(&c)? {
+    let mut model_metadata = Vec::new();
+    let channel_rows = db::channels::list(&c)?;
+    for m in model_routes::build_routes(&c,&channel_rows)?.into_iter().filter(|route|route.routed()) {
         if model_routes::visible(&c, &m.name)?
             && crate::gateway::permitted_model(&c, &auth, &m.name)?
         {
+            model_metadata.push(json!({"id":m.name,"model_parameters":crate::model_parameters::for_route(&c,&auth,&m,&channel_rows)?}));
             models.push(m.name);
         }
     }
@@ -357,12 +360,16 @@ async fn own_keys(
     // The child VKey picker receives the same shared entry grants as /v1/models.
     models.extend(crate::db::shared_virtual_routes::alias_names(&c, &auth, db::now_ms()).map_err(|e| ApiError::new(axum::http::StatusCode::FORBIDDEN, e.code, e.message))?);
     models.sort(); models.dedup();
+    for name in &models {
+        if !model_metadata.iter().any(|row|row["id"]==name.as_str()) {model_metadata.push(json!({"id":name,"model_parameters":crate::model_parameters::unknown(true)}));}
+    }
+    model_metadata.sort_by(|a,b|a["id"].as_str().cmp(&b["id"].as_str()));
     let keys = identity::keys(&c, u.id)?
         .iter()
         .map(|k| key_view(&c, k))
         .collect::<db::Result<Vec<_>>>()?;
     Ok(Json(
-        json!({"keys":keys,"services":db::passthrough::services_for_user(&c,u.id)?,"policy":policy,"budget":budget(&c,"user",u.id)?,"budget_enforcement":false,"models":models,"max_active_keys":MAX_ACTIVE_KEYS}),
+        json!({"keys":keys,"services":db::passthrough::services_for_user(&c,u.id)?,"policy":policy,"budget":budget(&c,"user",u.id)?,"budget_enforcement":false,"models":models,"model_metadata":model_metadata,"max_active_keys":MAX_ACTIVE_KEYS}),
     ))
 }
 #[derive(Deserialize)]

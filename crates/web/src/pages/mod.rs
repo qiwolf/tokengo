@@ -25,6 +25,7 @@ pub mod policy_editor;
 pub mod key_manager;
 pub mod virtual_models;
 pub mod portal;
+mod model_parameters;
 pub mod users;
 pub mod billing;
 pub mod usage_period;

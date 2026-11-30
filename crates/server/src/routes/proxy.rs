@@ -403,8 +403,13 @@ async fn models(
         };
         (servable, auto_rows)
     };
+    let parameters = {
+        let conn = state.conn();
+        let channels = channels::list(&conn)?;
+        servable.iter().map(|(route,_)|crate::model_parameters::for_route(&conn,&_key.auth,route,&channels)).collect::<Result<Vec<_>,_>>()?
+    };
     let mut data: Vec<Value> = auto_rows;
-    data.extend(servable.iter().map(|(m, specification)| {
+    data.extend(servable.iter().zip(parameters).map(|((m, specification), parameters)| {
         let mut row = serde_json::json!({
             "id": m.name,
             "object": "model",
@@ -417,6 +422,7 @@ async fn models(
             "context_window": m.context_window,
             "context_length": m.context_window,
             "context_source": m.context_source,
+            "model_parameters": parameters,
         });
         if let Some(specification) = specification {
             row["specifications"] = serde_json::json!(specification);
@@ -465,6 +471,7 @@ async fn models(
     }
     // Preserve the minimal legacy shape when metadata is unknown.
     for model in &mut data {
+        if model.get("model_parameters").is_none() { model["model_parameters"] = crate::model_parameters::unknown(true); }
         if model["context_window"].is_null() {
             if let Some(object) = model.as_object_mut() {
                 for key in ["context_window", "context_length", "context_source"] {

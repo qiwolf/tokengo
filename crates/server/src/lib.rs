@@ -15,6 +15,7 @@ pub mod config;
 pub mod capability_detector;
 pub mod model_registry;
 mod model_specifications;
+mod model_parameters;
 pub mod crypto;
 pub mod db;
 pub mod billing_writer;

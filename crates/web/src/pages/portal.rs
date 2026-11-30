@@ -13,6 +13,7 @@ pub fn Portal(ctx: Ctx) -> impl IntoView {
     let loaded_older=RwSignal::new(false);
 
     let models = RwSignal::new(Vec::<String>::new());
+    let model_metadata = RwSignal::new(Vec::<serde_json::Value>::new());
     let services=RwSignal::new(Vec::<serde_json::Value>::new());
     let error = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
@@ -22,6 +23,7 @@ pub fn Portal(ctx: Ctx) -> impl IntoView {
         match crate::admin_api::request("GET","/api/account/keys",None).await {
             Ok(value)=>{
                 models.set(value["models"].as_array().map(|a|a.iter().filter_map(|v|v.as_str().map(str::to_owned)).collect()).unwrap_or_default());
+                model_metadata.set(value["model_metadata"].as_array().cloned().unwrap_or_default());
                 services.set(value["services"].as_array().cloned().unwrap_or_default());
             },
             Err(e)=>{ctx.note_err(&e);grants_error.set(format!("授权信息读取失败：{}",e.message));}
@@ -114,7 +116,7 @@ pub fn Portal(ctx: Ctx) -> impl IntoView {
         on_latest=Callback::new(move|()|load(None,active_query.get_untracked(),page_limit.get_untracked(),false))/>
 
     <Show when=move||!grants_error.get().is_empty()><p role="alert">{move||grants_error.get()}</p></Show>
-    <section class="card"><header class="card-head"><h2>"已授权调用模型"</h2></header><div class="card-body"><p class="account-help">"可使用以下名称发起请求。共享模型由管理员维护，此处只展示已授权入口，不展示或编辑内部调用目标；单个 Key 还可能有更小的授权范围。"</p><p role="status">{move||if models.get().is_empty(){"暂无可公开调用的已授权模型。"}else{""}}</p><div class="policy-options">{move||models.get().into_iter().map(|name|view!{<code>{name}</code>}).collect_view()}</div></div></section>
+    <section class="card portal-model-parameters"><header class="card-head"><h2>"已授权调用模型"</h2></header><div class="card-body"><p class="account-help">"可使用以下名称发起请求。共享模型由管理员维护，此处只展示已授权入口，不展示或编辑内部调用目标；单个 Key 还可能有更小的授权范围。"</p><p role="status">{move||if models.get().is_empty(){"暂无可公开调用的已授权模型。"}else{""}}</p><p class="account-help">"将鼠标移到 ⓘ 参数查看；手机可点击展开，便于手工配置客户端。"</p><div class="model-parameter-list">{move||{let metadata=model_metadata.get();models.get().into_iter().map(|name|{let parameters=metadata.iter().find(|m|m["id"].as_str()==Some(name.as_str())).map(|m|m["model_parameters"].clone()).unwrap_or_default();view!{<super::model_parameters::ModelParameters name=name parameters=parameters/>}}).collect_view()}}</div></div></section>
     <section class="card"><header class="card-head"><h2>"已授权透传服务"</h2></header><div class="card-body"><p class="account-help">"按服务前缀发起 HTTP 请求，认证方式仍为 API Key；单个 Key 还可能有更小的授权范围。"</p><p role="status">{move||if services.get().is_empty(){"暂无已授权且已启用的透传服务。"}else{""}}</p><div class="policy-options">{move||services.get().into_iter().map(|s|view!{<div><strong>{s["name"].as_str().unwrap_or("").to_owned()}</strong><div><code>{s["prefix"].as_str().unwrap_or("").to_owned()}</code></div></div>}).collect_view()}</div></div></section>
     </div>}
 }
