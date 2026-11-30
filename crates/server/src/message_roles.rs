@@ -9,7 +9,9 @@ use serde_json::Value;
 // Their privileged message variant is system, not developer (the Flash visual
 // schema lists user/system/assistant only). Explicit exact IDs keep
 // unknown future models untouched. Hosted providers need their own evidence.
+// Qwen4-Max Chat schema rechecked 2026-11-30: system remains the privileged role.
 const QWEN_SYSTEM_MODELS: &[&str] = &[
+    "qwen4-max",
     "qwen3.8-max", "qwen3.8-max-0902", "qwen3.8-flash", "qwen3.8-2.4t-a95b", "qwen3.8-27b",
     "qwen3.7-max", "qwen3.7-plus", "qwen3.7-flash", "qwen3.6-plus", "qwen3.6-flash",
     "qwen3.5-plus", "qwen3.5-flash", "qwen3-vl-plus", "qwen3.8-omni-flash",
@@ -179,6 +181,19 @@ mod tests {
             api_version: None, is_oauth: false, profile_override: None }
     }
 
+    #[test]
+    fn qwen4_chat_folds_documented_system_role_without_changing_history() {
+        let mut ctx=context("https://fixture.invalid/v1");ctx.profile_override=Some("dashscope");ctx.model="qwen4-max";
+        assert!(documented_model(&ctx));
+        let mut body=json!({"messages":[{"role":"developer","content":"instructions"},
+            {"role":"assistant","content":"answer","reasoning_content":"keep","encrypted_content":"opaque"}]});
+        let mut expected=body.clone();expected["messages"][0]["role"]=json!("system");
+        assert!(adapt(&ctx,&mut body).unwrap());assert_eq!(body,expected);
+        for model in ["qwen-image-3.0-pro","qwen-audio-3.0-asr-flash","qwen4-future"] {
+            ctx.model=model;let mut unchanged=expected.clone();assert!(!documented_model(&ctx));
+            assert!(!adapt(&ctx,&mut unchanged).unwrap());assert_eq!(unchanged,expected);
+        }
+    }
     #[test]
     fn documented_provider_models_fold_privileged_text_atomically() {
         for (profile, model) in [("dashscope", "qwen3.8-max"), ("moonshot", "kimi-k3.1-pro"), ("zai", "glm-5.3")] {

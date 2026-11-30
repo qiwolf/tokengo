@@ -24,7 +24,7 @@ pub(crate) fn confirmed_levels(text: &str) -> Vec<String> {
 }
 pub(crate) fn source_levels(c: &ReasoningCapability) -> Vec<String> {
     let mut levels = c.upstream_levels.clone();
-    for level in c.verified_levels.iter().chain(c.compatibility_levels.iter()) {
+    for level in c.documented_levels.iter().chain(c.verified_levels.iter()).chain(c.compatibility_levels.iter()) {
         if !levels.contains(level) { levels.push(level.clone()); }
     }
     if levels.is_empty() && c.manual_levels.is_none() { c.levels.clone() } else { levels }
@@ -47,11 +47,12 @@ fn level_list(levels: &[String]) -> String {
     if levels.is_empty() { "暂无".into() } else { levels.join(" / ") }
 }
 pub(crate) fn capability_label(c: &ReasoningCapability) -> String {
-    let source = if c.upstream_levels.is_empty() && c.verified_levels.is_empty() && c.compatibility_levels.is_empty() {
-        match c.source.as_str() { "upstream"=>"上游声明".to_string(), "upstream_with_compatibility"=>"上游声明 + 内置兼容".into(), "user_confirmed"=>"人工设置".into(), _=>"尚未确认".into() }
+    let source = if c.upstream_levels.is_empty() && c.documented_levels.is_empty() && c.verified_levels.is_empty() && c.compatibility_levels.is_empty() {
+        match c.source.as_str() { "upstream"=>"上游声明".to_string(), "upstream_with_compatibility"=>"上游声明 + 内置兼容".into(), "user_confirmed"=>"人工设置".into(), "official_documentation"=>"官方文档".into(), _=>"尚未确认".into() }
     } else {
         let mut labels=Vec::new();
         if !c.upstream_levels.is_empty(){labels.push("上游声明");}
+        if !c.documented_levels.is_empty(){labels.push("官方文档");}
         if !c.verified_levels.is_empty(){labels.push("实测补充");}
         if !c.compatibility_levels.is_empty(){labels.push("内置兼容");}
         if c.manual_levels.is_some(){labels.push(if c.manual_mode.as_deref()==Some("append"){"人工追加"}else{"人工覆盖"});}
@@ -63,7 +64,7 @@ pub(crate) fn capability_label(c: &ReasoningCapability) -> String {
         "unsupported" => "明确不支持推理强度参数".into(),
         _ => "尚未确认支持哪些推理档位".into(),
     };
-    if matches!(c.source.as_str(), "upstream" | "upstream_with_compatibility" | "user_confirmed") {format!("{status} · {source}")}else{status}
+    if matches!(c.source.as_str(), "upstream" | "upstream_with_compatibility" | "user_confirmed" | "official_documentation") {format!("{status} · {source}")}else{status}
 }
 pub(crate) fn thinking_modes_label(c: &ReasoningCapability) -> String {
     if c.thinking_modes.is_empty() {
@@ -201,6 +202,17 @@ pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn documented_levels_survive_manual_append_and_are_labeled_as_documentation() {
+        let c=ReasoningCapability {status:"supported".into(),source:"user_confirmed".into(),
+            levels:vec!["none".into(),"low".into(),"high".into(),"custom".into()],
+            documented_levels:vec!["none".into(),"low".into(),"high".into()],
+            manual_levels:Some(vec!["custom".into()]),manual_mode:Some("append".into()),..Default::default()};
+        assert_eq!(effective_levels(&c,"append","custom"),c.levels);
+        assert!(capability_label(&c).contains("官方文档 + 人工追加"));
+        assert!(!capability_label(&c).contains("上游声明"));
+    }
+
     #[test]
     fn draft_modes_and_default_options_use_unsaved_levels() {
         let c = ReasoningCapability { upstream_levels:vec!["low".into(),"medium".into()],verified_levels:vec!["none".into()],..Default::default() };

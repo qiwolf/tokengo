@@ -43,6 +43,7 @@ pub fn provider(ctx: &Context<'_>) -> &'static str {
         (Some("api.anthropic.com"), "" | "/v1") => "anthropic",
         (Some("generativelanguage.googleapis.com"), "/v1beta/openai" | "/v1/openai" | "/v1beta" | "/v1") => "gemini",
         (Some("api.deepseek.com"), "" | "/v1" | "/beta" | "/anthropic/v1") => "deepseek",
+        (Some("maas.qianwenaiapi.com" | "token-plan.maas.qianwenaiapi.com"), "/compatible-mode/v1") => "dashscope",
         (Some("dashscope.aliyuncs.com"), "/compatible-mode/v1" | "/apps/anthropic/v1")
         | (Some("dashscope-intl.aliyuncs.com"), "/compatible-mode/v1") => "dashscope",
         (Some("api.moonshot.ai" | "api.moonshot.cn"), "/v1") => "moonshot",
@@ -463,6 +464,23 @@ mod tests {
     fn ctx<'a>(url: &'a str, model: &'a str, protocol: Protocol) -> Context<'a> {
         Context { base_url:url, model, protocol, api_version:None, is_oauth:false, profile_override:None }
     }
+    #[test]
+    fn qwen_platform_official_endpoints_match_without_saved_overrides() {
+        for host in ["maas.qianwenaiapi.com", "token-plan.maas.qianwenaiapi.com"] {
+            let url = format!("https://{host}/compatible-mode/v1");
+            let mut c = ctx(&url, "qwen4-max", Protocol::Chat);
+            assert_eq!(provider(&c), "dashscope");
+            c.profile_override = Some("native");
+            assert_eq!(provider(&c), "unknown");
+        }
+        for url in ["https://token-plan.maas.qianwenaiapi.com.evil.test/compatible-mode/v1",
+            "https://other.maas.qianwenaiapi.com/compatible-mode/v1",
+            "http://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+            "https://maas.qianwenaiapi.com/other"] {
+            assert_eq!(provider(&ctx(url, "qwen4-max", Protocol::Chat)), "unknown");
+        }
+    }
+
     #[test]
     fn w08_workspace_endpoints_are_exact_and_manual_profile_wins() {
         for region in ["cn-beijing", "ap-southeast-1", "us-east-1", "eu-central-1", "ap-northeast-1", "cn-hongkong"] {

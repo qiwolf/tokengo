@@ -21,6 +21,8 @@ pub struct ReasoningCapabilities {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstream_levels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documented_levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verified_levels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compatibility_levels: Vec<String>,
@@ -54,7 +56,7 @@ impl ReasoningCapabilities {
             upstream_default: None,
             configured_default: false,
             manual_levels: None,
-            upstream_levels: vec![], verified_levels: vec![], compatibility_levels: vec![], manual_mode: None,
+            upstream_levels: vec![], documented_levels: vec![], verified_levels: vec![], compatibility_levels: vec![], manual_mode: None,
             source: "unknown".into(),
             reason: reason.into(),
             runtime_identity: None,
@@ -227,6 +229,7 @@ pub fn from_metadata(v: &Value) -> ReasoningCapabilities {
     ReasoningCapabilities {
         status: if explicitly_no_effort { "unsupported" } else if levels.is_empty() { "unknown" } else { "supported" }.into(),
         upstream_levels: levels.clone(),
+        documented_levels: vec![],
         levels,
         thinking_modes,
         effort_wire,
@@ -298,6 +301,34 @@ pub fn store_catalog(
     }
     Ok(())
 }
+/// A documented contract supplements absent metadata, never account entitlement,
+/// a stale/invalid declaration, another protocol, or an administrator override.
+fn documented_qwen_chat(c: &Connection, id: i64, upstream: &str) -> db::Result<Option<ReasoningCapabilities>> {
+    let (active, default): (&[&str], &str) = match upstream {
+        "qwen3.8-max" | "qwen3.8-max-0902" | "qwen3.8-flash" => (&["none", "low", "medium", "xhigh"], "xhigh"),
+        "qwen4-max" => (&["none", "low", "high", "xhigh"], "high"),
+        _ => return Ok(None),
+    };
+    let config = crate::protocol_config::load(c, id)?;
+    let protocol = config.native.first().copied().unwrap_or(Protocol::Chat);
+    if protocol != Protocol::Chat { return Ok(None); }
+    let base: Option<String> = c.query_row("SELECT base_url FROM channels WHERE id=?1", [id], |row| row.get(0)).optional()?;
+    let Some(base) = base else { return Ok(None); };
+    let context = crate::parameter_contracts::Context { base_url: &base, model: upstream,
+        protocol, api_version: None, is_oauth: false, profile_override: config.parameter_profile.as_deref() };
+    if crate::parameter_contracts::provider(&context) != "dashscope" { return Ok(None); }
+    let mut caps = ReasoningCapabilities::default();
+    caps.status = "supported".into();
+    caps.levels = active.iter().map(|level| (*level).to_owned()).collect();
+    caps.documented_levels = caps.levels.clone();
+    caps.thinking_modes = vec!["disabled".into(), "enabled".into()];
+    caps.effort_wire = Some("reasoning_effort".into());
+    caps.upstream_default = Some(default.into());
+    caps.source = "official_documentation".into();
+    caps.reason = "官方地址与精确型号的 Chat 参数文档；none 为关闭思考兼容值，其余为原生档位。未声明账号权益，未执行当前来源推理验证。https://platform.qianwenai.com/docs/api-reference/chat/openai-chat".into();
+    Ok(Some(caps))
+}
+
 pub fn for_model(c: &Connection, id: i64, upstream: &str) -> db::Result<ReasoningCapabilities> {
     for_model_with_identity(c, id, upstream, &fingerprint(c, id)?)
 }
@@ -314,7 +345,7 @@ pub(crate) fn for_model_with_identity(
     }
     let row:Option<(String,String)>=c.query_row("SELECT source_identity,capability_json FROM channel_reasoning_catalog WHERE channel_id=?1 AND upstream_model=?2",params![id,upstream],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let Some((identity, json)) = row else {
-        return Ok(ReasoningCapabilities::default());
+        return Ok(documented_qwen_chat(c, id, upstream)?.unwrap_or_default());
     };
     if identity != current_identity {
         return Ok(ReasoningCapabilities::unknown(
@@ -323,6 +354,9 @@ pub(crate) fn for_model_with_identity(
     }
     let mut caps: ReasoningCapabilities = serde_json::from_str(&json)
         .map_err(|_| DbError::Other("Invalid reasoning capability cache".into()))?;
+    if caps == ReasoningCapabilities::default() {
+        if let Some(documented) = documented_qwen_chat(c, id, upstream)? { return Ok(documented); }
+    }
     // Raw catalog and evidence supplements remain separately visible after manual edits.
     caps.upstream_levels = caps.levels.clone();
     caps.verified_levels.clear();
@@ -597,7 +631,7 @@ pub fn apply_defaults_and_validate(
     c: &Connection,
     id: i64,
     model: &str,
-    _upstream: &str,
+    upstream: &str,
     protocol: Protocol,
     body: &mut Value,
 ) -> Result<bool, String> {
@@ -605,6 +639,9 @@ pub fn apply_defaults_and_validate(
         .map_err(|_| "Cannot read model reasoning configuration".to_owned())?;
     let deepseek = compatibility_provider(c, id)
         .map_err(|_| "Cannot read source reasoning identity")? == Some(CompatibilityProvider::DeepSeek);
+    let qwen = if protocol == Protocol::Chat {
+        documented_qwen_chat(c, id, upstream).map_err(|_| "Cannot read source reasoning identity")?.is_some()
+    } else { false };
     let key = match protocol {
         Protocol::Chat => "reasoning_effort",
         Protocol::Responses => "reasoning",
@@ -631,6 +668,15 @@ pub fn apply_defaults_and_validate(
                 "ultra" => Some("max"),
                 _ => None,
             }.is_some_and(|canonical| caps.levels.iter().any(|level| level == canonical))
+        } else if qwen && (caps.manual_levels.is_none() || caps.manual_mode.as_deref() == Some("append")) {
+            let canonical = match (upstream, value) {
+                (_, "minimal") => Some("low"),
+                ("qwen4-max", "medium") => Some("high"),
+                ("qwen4-max", "max") => Some("xhigh"),
+                ("qwen3.8-max" | "qwen3.8-max-0902" | "qwen3.8-flash", "high" | "max") => Some("xhigh"),
+                _ => None,
+            };
+            canonical.is_some_and(|level| caps.levels.iter().any(|candidate| candidate == level))
         } else { false };
         if caps.status == "supported" && !caps.levels.iter().any(|level| level == value) && !native_alias {
             return Err(
@@ -945,6 +991,64 @@ mod tests {
         let models = crate::upstream::parse_model_catalog(&json!({"data":[metadata]}).to_string());
         store_catalog(&c, id.0, &models, 1).unwrap();
         (c, id.0)
+    }
+
+    #[test]
+    fn qwen_platform_documented_levels_apply_to_existing_and_new_sources() {
+        for (model, expected, default) in [
+            ("qwen3.8-max", vec!["none", "low", "medium", "xhigh"], "xhigh"),
+            ("qwen3.8-flash", vec!["none", "low", "medium", "xhigh"], "xhigh"),
+            ("qwen4-max", vec!["none", "low", "high", "xhigh"], "high"),
+        ] {
+            let (c,id)=portable_source("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",model,json!({}));
+            for has_catalog in [true, false] {
+                if !has_catalog { c.execute("DELETE FROM channel_reasoning_catalog WHERE channel_id=?1",[id]).unwrap(); }
+                let caps=for_mapping(&c,id,"public").unwrap();
+                assert_eq!(caps.levels,expected);
+                assert_eq!(caps.source,"official_documentation");
+                assert_eq!(caps.upstream_default.as_deref(),Some(default));
+                assert_eq!(caps.default_effort,None,"do not inject an upstream default into requests");
+                assert!(caps.upstream_levels.is_empty());
+            }
+            for alias in ["minimal", "low", "medium", "high", "xhigh", "max", "none"] {
+                let mut body=json!({"reasoning_effort":alias});
+                assert!(apply_defaults_and_validate(&c,id,"public",model,Protocol::Chat,&mut body).is_ok(),"{model} {alias}");
+                assert_eq!(body["reasoning_effort"],alias,"preserve native aliases for the provider");
+            }
+            configure_with_mode(&c,id,"public",Some(&["custom".into()]),None,Some("append")).unwrap();
+            let appended=for_mapping(&c,id,"public").unwrap();
+            assert_eq!(appended.documented_levels,expected);
+            assert!(appended.levels.contains(&"custom".into()));
+            configure(&c,id,"public",Some(&["low".into()]),Some("low")).unwrap();
+            assert_eq!(for_mapping(&c,id,"public").unwrap().levels,vec!["low"]);
+        }
+    }
+
+    #[test]
+    fn qwen_documented_fallback_preserves_identity_metadata_and_protocol_boundaries() {
+        for (url,model) in [
+            ("https://proxy.invalid/v1","qwen4-max"),
+            ("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","qwen-future"),
+            ("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","qwen-image-3.0-pro"),
+            ("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","qwen-audio-3.0-asr-flash"),
+        ] {
+            let(c,id)=portable_source(url,model,json!({}));
+            assert_eq!(for_mapping(&c,id,"public").unwrap().status,"unknown");
+        }
+        let url="https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1";
+        for (model,allowed) in [("qwen4-max",false),("qwen3.8-max",true)] {
+            let(c,id)=portable_source(url,model,json!({"reasoning_effort_levels":["xhigh"]}));
+            let mut body=json!({"reasoning_effort":"high"});
+            assert_eq!(apply_defaults_and_validate(&c,id,"public",model,Protocol::Chat,&mut body).is_ok(),allowed);
+        }
+        let(c,id)=portable_source(url,"qwen4-max",json!({"reasoning_effort_levels":["low","high"]}));
+        let caps=for_mapping(&c,id,"public").unwrap();
+        assert_eq!(caps.upstream_levels,vec!["low","high"]);
+        assert_ne!(caps.source,"official_documentation");
+        c.execute("UPDATE channels SET base_url='https://proxy.invalid/v1' WHERE id=?1",[id]).unwrap();
+        assert_eq!(for_mapping(&c,id,"public").unwrap().status,"unknown");
+        let(c,id)=portable_source(url,"qwen4-max",json!({"reasoning":false}));
+        assert_eq!(for_mapping(&c,id,"public").unwrap().status,"unsupported");
     }
 
     fn deepseek_metadata() -> Value {

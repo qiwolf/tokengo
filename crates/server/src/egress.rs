@@ -89,7 +89,7 @@ fn exact_family(base:&str)->Option<&'static str>{
         ("api.openai.com","/v1")=>Some("gpt"),("api.anthropic.com",""|"/v1")=>Some("claude"),
         ("generativelanguage.googleapis.com","/v1"|"/v1beta"|"/v1/openai"|"/v1beta/openai")=>Some("gemini"),
         ("api.deepseek.com",""|"/v1"|"/beta"|"/anthropic/v1")=>Some("deepseek"),
-        ("dashscope.aliyuncs.com"|"dashscope-intl.aliyuncs.com","/compatible-mode/v1")=>Some("qwen"),
+        ("dashscope.aliyuncs.com"|"dashscope-intl.aliyuncs.com"|"maas.qianwenaiapi.com"|"token-plan.maas.qianwenaiapi.com","/compatible-mode/v1")=>Some("qwen"),
         ("api.kimi.com"|"api.kimi.ai","/coding/v1")|("api.moonshot.ai"|"api.moonshot.cn","/v1")=>Some("kimi"),
         ("account.minimax.cn"|"account.minimax.io",_)|("agent.minimax.cn"|"agent.minimax.io","/mavis/api/v1/llm/v1")|("api.minimax.io"|"api.minimaxi.com","/v1"|"/anthropic"|"/anthropic/v1")=>Some("minimax"),
         ("api.xiaomimimo.com","/v1"|"/anthropic/v1")=>Some("mimo"),
@@ -165,6 +165,13 @@ pub fn oauth_client(state:&SharedState,provider:&str,account_id:Option<i64>,orig
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qwen_platform_uses_qwen_network_family_only_for_exact_official_endpoints() {
+        for host in ["maas.qianwenaiapi.com", "token-plan.maas.qianwenaiapi.com"] {
+            assert_eq!(exact_family(&format!("https://{host}/compatible-mode/v1")),Some("qwen"));
+        }
+        assert_eq!(exact_family("https://token-plan.maas.qianwenaiapi.com.evil.test/compatible-mode/v1"),None);
+    }
     #[test]
     fn proxy_url_rejects_embedded_credentials_and_unsupported_schemes_without_echo(){
         for raw in ["http://u:SECRET@example.com:8080","socks5://example.com:1080","https://example.com/path","http://example.com?token=SECRET"]{let error=proxy_url(raw).unwrap_err();assert!(!error.contains("SECRET"));}

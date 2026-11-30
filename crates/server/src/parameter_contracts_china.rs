@@ -146,7 +146,7 @@ fn effort<'a>(ctx: &Context<'_>, body: &'a Value) -> Option<&'a str> {
 // Keep off adaptation independent of registry membership: adding a hosted
 // model must not grant it Qwen's enable_thinking alias or shrink its budget.
 fn dashscope_off_adapter(model: &str) -> bool {
-    QWEN_HYBRID.contains(&model)
+    QWEN_HYBRID.contains(&model) || model == "qwen4-max"
         || (QWEN_TOTAL_CAP.contains(&model) && model != "glm-5.3")
         || model == "glm-5.2"
 }
@@ -156,7 +156,8 @@ fn disabled(ctx: &Context<'_>, body: &Value) -> bool {
     let off_effort = effort(ctx, body) == Some("none");
     match provider(ctx) {
         "siliconflow" => SF_SWITCH_MODELS.contains(&ctx.model) && (toggle || off_effort),
-        "dashscope" => dashscope_off_adapter(ctx.model) && (toggle || off_effort),
+        "dashscope" => dashscope_off_adapter(ctx.model)
+            && (ctx.model != "qwen4-max" || ctx.protocol == Protocol::Chat) && (toggle || off_effort),
         "moonshot" => ctx.model == "kimi-k2.6" && (toggle || off_effort),
         "minimax" => ctx.model == "MiniMax-M3" && (toggle || off_effort),
         "ark" => ARK_SEED.contains(&ctx.model) && (toggle || off_effort || effort(ctx, body) == Some("minimal")),
@@ -167,7 +168,7 @@ fn disabled(ctx: &Context<'_>, body: &Value) -> bool {
 }
 pub(crate) fn known(ctx: &Context<'_>) -> bool {
     match provider(ctx) {
-        "dashscope" => (ctx.protocol == Protocol::Responses && known_dashscope_responses(ctx.model)) || QWEN_HYBRID.contains(&ctx.model) || QWEN_TOTAL_CAP.contains(&ctx.model) || ["glm-5.2", "kimi-k3", "kimi/kimi-k3.1-pro", "kimi/kimi-k3.1-pro-highspeed", "MiniMax/MiniMax-M3.1-Flash", "deepseek-v4.1-flash-1017"].contains(&ctx.model),
+        "dashscope" => (ctx.protocol == Protocol::Responses && known_dashscope_responses(ctx.model)) || (ctx.protocol == Protocol::Chat && ctx.model == "qwen4-max") || QWEN_HYBRID.contains(&ctx.model) || QWEN_TOTAL_CAP.contains(&ctx.model) || ["glm-5.2", "kimi-k3", "kimi/kimi-k3.1-pro", "kimi/kimi-k3.1-pro-highspeed", "MiniMax/MiniMax-M3.1-Flash", "deepseek-v4.1-flash-1017"].contains(&ctx.model),
         "deepseek" => DEEPSEEK_MODELS.contains(&ctx.model),
         "moonshot" => KIMI_K3.contains(&ctx.model) || KIMI_CODE.contains(&ctx.model) || ctx.model == "kimi-k2.6",
         "zai" => GLM_MODELS.contains(&ctx.model),
@@ -450,7 +451,7 @@ fn validate_dashscope(ctx: &Context<'_>, body: &Value) -> Result<(), String> {
             && (body.get("enable_thinking") == Some(&json!(false)) || body.pointer("/thinking/type").is_some_and(|v| v == "disabled")) {
             return Err(invalid("thinking", "this exact hosted model does not declare a thinking-off control"));
         }
-        if QWEN_HYBRID.contains(&ctx.model) {
+        if QWEN_HYBRID.contains(&ctx.model) || ctx.model == "qwen4-max" {
             if body.get("tool_choice").is_some_and(|v| v == "required") {
                 return Err(invalid("tool_choice", "this exact Qwen model does not guarantee required tool calls"));
             }
@@ -467,6 +468,21 @@ fn validate_dashscope(ctx: &Context<'_>, body: &Value) -> Result<(), String> {
             return Err(invalid("parallel_tool_calls", "not supported by this deployed model"));
         }
         if ctx.model == "MiniMax/MiniMax-M3.1-Flash" { one_of(body, "/tool_choice", &["auto"])?; }
+    }
+    // Qwen4 changes Chat max_tokens to a total cap; older Qwen contracts
+    // retain answer-only max_tokens and their distinct effort-to-budget mapping.
+    // https://platform.qianwenai.com/docs/api-reference/chat/openai-chat
+    if ctx.protocol == Protocol::Chat && ctx.model == "qwen4-max" {
+        integer(body, "/thinking_budget", 1, 262144)?;
+        one_of(body, "/reasoning_effort", &["none", "minimal", "low", "medium", "high", "xhigh", "max"])?;
+        if present(body, "/reasoning_effort").is_some() && present(body, "/thinking_budget").is_some() {
+            return Err(invalid("reasoning_effort", "cannot be combined with thinking_budget for qwen4-max"));
+        }
+        let explicit_off = effort(ctx, body) == Some("none")
+            || (effort(ctx, body).is_none() && body.get("enable_thinking") == Some(&json!(false)));
+        let ceiling = if explicit_off { 131072 } else { 262144 };
+        integer(body, "/max_tokens", 1, ceiling)?;
+        integer(body, "/max_completion_tokens", 1, ceiling)?;
     }
     boolean(body, "/enable_thinking")?;
     object(body, "/thinking")?;
@@ -561,7 +577,7 @@ fn budget(body: &Value, protocol: Protocol) -> Option<i64> {
 /// blanket DashScope convention. OAuth uses its own authenticated transport.
 pub fn has_inclusive_chat_cap(ctx: &Context<'_>) -> bool {
     !ctx.is_oauth && ctx.protocol == Protocol::Chat
-        && ((provider(ctx) == "dashscope" && QWEN_INCLUSIVE_CAP.contains(&ctx.model))
+        && ((provider(ctx) == "dashscope" && (QWEN_INCLUSIVE_CAP.contains(&ctx.model) || ctx.model == "qwen4-max"))
             || (provider(ctx) == "mimo" && MIMO_MODELS.contains(&ctx.model)))
 }
 /// No provider default is invented. Answer-only budgets without an explicit,
@@ -582,6 +598,7 @@ pub fn output_semantics(ctx: &Context<'_>, body: &Value) -> OutputSemantics {
         "siliconflow" => OutputSemantics::AnswerOnly {
             reasoning_budget: if SF_SWITCH_MODELS.contains(&ctx.model) { budget(body, ctx.protocol) } else { None },
         },
+        "dashscope" if ctx.protocol == Protocol::Chat && ctx.model == "qwen4-max" => OutputSemantics::Total,
         "dashscope" if ctx.protocol == Protocol::Chat && QWEN_INCLUSIVE_CAP.contains(&ctx.model)
             && present(body, "/max_completion_tokens").is_some() => OutputSemantics::Total,
         "dashscope" if ctx.model == "glm-5.2" => {
@@ -626,14 +643,15 @@ fn thinking_off(body: &mut Value) -> Result<(), String> {
 pub fn adapt(ctx: &Context<'_>, body: &mut Value) -> Result<bool, String> {
     if !known(ctx) || effort(ctx, body) != Some("none") { return Ok(false); }
     if provider(ctx) == "dashscope" && ctx.protocol == Protocol::Chat
-        && (QWEN_EFFORT_BUDGET.contains(&ctx.model) || ctx.model == "qwen3.8-omni-flash")
+        && (QWEN_EFFORT_BUDGET.contains(&ctx.model) || matches!(ctx.model, "qwen4-max" | "qwen3.8-omni-flash"))
         && present(body, "/reasoning_effort").is_some() && present(body, "/thinking_budget").is_some()
     {
         return Err(invalid("reasoning_effort", "cannot be combined with thinking_budget; none adaptation does not erase this conflict"));
     }
     let mut changed = body.clone();
     match provider(ctx) {
-        "dashscope" if dashscope_off_adapter(ctx.model) && matches!(ctx.protocol, Protocol::Chat | Protocol::Messages) => {
+        "dashscope" if dashscope_off_adapter(ctx.model) && matches!(ctx.protocol, Protocol::Chat | Protocol::Messages)
+            && (ctx.model != "qwen4-max" || ctx.protocol == Protocol::Chat) => {
             if ctx.protocol == Protocol::Chat {
                 if present(&changed, "/enable_thinking").is_some_and(|v| v != &json!(false)) {
                     return Err(invalid("enable_thinking", "explicit none conflicts with enabled thinking"));
@@ -682,6 +700,7 @@ pub fn describe(ctx: &Context<'_>) -> Value {
     let specific = known(ctx) && !runtime_profile;
     let urls: &[&str] = match p {
         "mimo" => &["https://mimo.mi.com/docs/en-US/api/chat/openai-api", "https://mimo.mi.com/docs/en-US/api/chat/responses", "https://mimo.mi.com/docs/en-US/api/chat/anthropic-api"],
+        "dashscope" if ctx.model == "qwen4-max" => &["https://platform.qianwenai.com/docs/api-reference/chat/openai-chat", "https://platform.qianwenai.com/docs/developer-guides/getting-started/latest-model", "https://docs.qwencloud.com/changelog/api-compatibility-upgrade-notice"],
         "dashscope" => &["https://help.aliyun.com/en/model-studio/qwen-api-via-openai-chat-completions", "https://help.aliyun.com/en/model-studio/anthropic-api-messages", "https://help.aliyun.com/en/model-studio/qwen-api-via-openai-responses"],
         "moonshot" => &["https://platform.kimi.ai/docs/models", "https://platform.kimi.ai/docs/api/models-overview", "https://platform.kimi.ai/docs/api/chat"],
         "zai" => &["https://docs.bigmodel.cn/api-reference/模型-api/对话补全", "https://docs.z.ai/api-reference/llm/chat-completion"],
@@ -694,6 +713,7 @@ pub fn describe(ctx: &Context<'_>) -> Value {
     };
     let notes = match p {
         "mimo" => "V2.6 defaults to thinking enabled. Responses none disables it; every other valid effort enables the same reasoning behavior. Chat and Messages use thinking.type. Thinking overrides sampling to temperature=1/top_p=.95; retained values need not be effective. Non-auto tool choice and JSON Schema output are rejected rather than promising unsupported behavior. Preserve full reasoning/tool history, multimodal usage and cache breakdown. Chat/Responses output caps include reasoning; Messages uses its documented generation maximum.",
+        "dashscope" if ctx.model == "qwen4-max" && ctx.protocol == Protocol::Chat => "Qwen4-Max Chat: max_tokens and max_completion_tokens include thinking and answer together (262144 with thinking, 131072 without). Native effort levels are low/high/xhigh (default high); medium maps to high, max to xhigh. thinking_budget is a positive integer up to 262144, exclusive with reasoning_effort. Missing defaults and reasoning history are preserved.",
         "dashscope" => "Exact model and supplying vendor matter. max_completion_tokens includes thinking; max_tokens may count answer only and is not a universal alias. No automatic budget default is inserted.",
         "moonshot" => "K3 always thinks; K2.7 Code only supports preserved thinking; K2.6 has an off mode. Fixed sampling values are errors when changed. Preserve full assistant/reasoning/tool history and cache read/write breakdown.",
         "zai" => "GLM-5.3 cannot disable thinking. clear_thinking controls historical reasoning only, not current thinking. do_sample=false is not a temperature=0 rewrite. Native MCP/retrieval and usage stay intact.",
@@ -704,7 +724,7 @@ pub fn describe(ctx: &Context<'_>) -> Value {
         "vllm" => "Server version, generation_config, chat template and parsers determine capabilities/defaults. Preserve native extensions/cache_salt; cache salt is not authorization identity. Profile must be explicit for self-hosted deployments.",
         _ => "No Chinese-provider or local-engine contract selected; native fields are retained for the source to decide.",
     };
-    json!({"provider":p,"model":ctx.model,"known_model":specific,"runtime_profile":runtime_profile,"model_capabilities":if runtime_profile{"runtime_metadata_required"}else if specific{"documented_exact_model"}else{"unknown"},"evidence":"official_documentation","observed_date":"2026-10-25","native_unknown_fields":"preserved","automatic_drop_params":false,"budget_scope_confidence":if runtime_profile{"runtime_model_unknown"}else if p=="dashscope"||p=="siliconflow"{"documented_provider_contract_model_dependent"}else if specific{"documented_exact_model_or_runtime_profile"}else{"unknown_legacy_default"},"notes":notes,"references":urls,"live_inference_verified":false})
+    json!({"provider":p,"model":ctx.model,"known_model":specific,"runtime_profile":runtime_profile,"model_capabilities":if runtime_profile{"runtime_metadata_required"}else if specific{"documented_exact_model"}else{"unknown"},"evidence":"official_documentation","observed_date":if p=="dashscope" && ctx.model=="qwen4-max" && ctx.protocol==Protocol::Chat{"2026-11-30"}else{"2026-10-25"},"native_unknown_fields":"preserved","automatic_drop_params":false,"budget_scope_confidence":if runtime_profile{"runtime_model_unknown"}else if p=="dashscope"||p=="siliconflow"{"documented_provider_contract_model_dependent"}else if specific{"documented_exact_model_or_runtime_profile"}else{"unknown_legacy_default"},"notes":notes,"references":urls,"live_inference_verified":false})
 }
 
 #[cfg(test)]
@@ -712,6 +732,63 @@ mod tests {
     use super::*;
     fn ctx<'a>(profile: &'a str, model: &'a str, protocol: Protocol) -> Context<'a> {
         Context { base_url: "https://proxy.example.test/v1", model, protocol, api_version: None, is_oauth: false, profile_override: Some(profile) }
+    }
+    #[test]
+    fn qwen4_chat_is_an_exact_documented_contract_with_total_caps() {
+        let c=ctx("dashscope","qwen4-max",Protocol::Chat);
+        assert!(known(&c));
+        assert!(has_inclusive_chat_cap(&c));
+        for body in [json!({}),json!({"max_tokens":64}),json!({"max_tokens":64,"thinking_budget":128}),
+            json!({"max_completion_tokens":64}),json!({"max_tokens":64,"enable_thinking":false})] {
+            assert_eq!(output_semantics(&c,&body),OutputSemantics::Total);
+        }
+        for model in ["qwen-image-3.0-pro","qwen-audio-3.0-asr-flash","qwen4-future"] {
+            let other=ctx("dashscope",model,Protocol::Chat);
+            assert!(!known(&other)); assert!(!has_inclusive_chat_cap(&other));
+        }
+        let messages=ctx("dashscope","qwen4-max",Protocol::Messages);
+        assert!(!known(&messages));
+        for protocol in [Protocol::Messages, Protocol::Responses] {
+            let other=ctx("dashscope","qwen4-max",protocol);
+            let mut body=if protocol==Protocol::Messages {json!({"output_config":{"effort":"none"}})} else {json!({"reasoning":{"effort":"none"}})};
+            let before=body.clone();
+            assert!(!adapt(&other,&mut body).unwrap());
+            assert_eq!(body,before);
+        }
+        assert_eq!(output_semantics(&messages,&json!({"output_config":{"effort":"none"}})),OutputSemantics::AnswerOnly{reasoning_budget:None});
+    }
+    #[test]
+    fn qwen4_chat_validates_its_effort_budget_and_mode_dependent_output_limits() {
+        let c=ctx("dashscope","qwen4-max",Protocol::Chat);
+        for level in ["none","minimal","low","medium","high","xhigh","max"] {
+            assert!(validate(&c,&json!({"reasoning_effort":level})).is_ok());
+        }
+        for body in [json!({"reasoning_effort":"ultra"}),json!({"thinking_budget":0}),
+            json!({"thinking_budget":262145}),json!({"thinking_budget":1.5}),
+            json!({"reasoning_effort":"low","thinking_budget":4096}),json!({"max_tokens":262145}),
+            json!({"enable_thinking":false,"max_completion_tokens":131073}),
+            json!({"reasoning_effort":"none","max_tokens":131073}),
+            json!({"tool_choice":"required"}),json!({"tool_choice":{"type":"function","function":{"name":"f"}}})] {
+            assert!(validate(&c,&body).is_err(),"{body}");
+        }
+        for body in [json!({"thinking_budget":1,"max_tokens":262144}),json!({"thinking_budget":262144}),
+            json!({"enable_thinking":false,"max_completion_tokens":131072}),
+            json!({"enable_thinking":false,"tool_choice":{"type":"function","function":{"name":"f"}}})] {
+            assert!(validate(&c,&body).is_ok(),"{body}");
+        }
+    }
+    #[test]
+    fn qwen4_chat_none_is_lossless_and_conflicts_do_not_mutate_the_request() {
+        let c=ctx("dashscope","qwen4-max",Protocol::Chat);
+        let original=json!({"reasoning_effort":"none","max_tokens":64,"messages":[{"role":"assistant","content":"x","reasoning_content":"keep","encrypted_content":"opaque"}],"native_extension":{"keep":true}});
+        let mut body=original.clone();
+        assert!(adapt(&c,&mut body).unwrap());
+        let mut expected=original; expected.as_object_mut().unwrap().remove("reasoning_effort");expected["enable_thinking"]=json!(false);
+        assert_eq!(body,expected);
+        for mut body in [json!({"reasoning_effort":"none","thinking_budget":4096}),
+            json!({"reasoning_effort":"none","enable_thinking":true})] {
+            let before=body.clone();assert!(adapt(&c,&mut body).is_err());assert_eq!(body,before);
+        }
     }
     #[test]
     fn p1_deepseek_strict_requires_documented_beta_source_and_uniform_tools() {

@@ -1,5 +1,9 @@
 # 模型兼容核实清单
 
+## 2026-11-30 千问新入口参数自动匹配运行补丁
+
+精确识别千问官方新域名，为已知Chat型号补充有出处的推理档位，保留目录与人工配置优先级；Qwen4独立预算语义。build-test服务端/集成/Web回归通过，构建与现网验收阶段见[专项记录](maintenance/qwen-auto-parameters-20261130/README.md)。未宣称图像生成、语音识别或未测账号调用已支持。
+
 ## v0.34.0-qiwolf.35 — 已正式发行（2026-11-20）
 
 GitHub 于北京时间 01:46:53 公开本版。同提交主分支 CI 和发行工作流通过，九项公开附件通过摘要核对。本版验证账务看板折叠与 API Key 模型候选筛选。237 用量验收读取已有真实账目。build-test 的 Key 浏览器检查使用合成账户和模型目录，覆盖授权保存前后、新建与编辑、空授权与隐式全授权。237 生产管理员只读验证候选与已保存的模型授权一致。[Key 筛选的 237 收据](acceptance/2026-11-20-key-user-model-scope-deploy237/README.md) 供应商协议、模型能力和实际推理结论沿用下方各次专项验证。[版本说明](releases/v0.34.0-qiwolf.35.md) · [发行收据](acceptance/2026-11-20-qiwolf35-release/README.md) · [用量折叠的 237 收据](acceptance/2026-11-19-usage-model-collapse-deploy237/README.md)

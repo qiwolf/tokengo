@@ -1,5 +1,7 @@
 # TokenGo
 
+2026-11-30 千问官方新入口的参数自动匹配修复：[实现与验证范围](docs/maintenance/qwen-auto-parameters-20261130/README.md)。现网运行补丁，既有正式标签及附件不变。
+
 **Current stable release: [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35).** Responsive usage model previews and admin API Key model choices scoped to saved user grants. [Release notes](docs/releases/v0.34.0-qiwolf.35.md) · [Release receipt](docs/acceptance/2026-11-20-qiwolf35-release/README.md).
 
 **当前正式版：[v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)** — 用量模型列表自适应折叠与管理员 API Key 模型候选筛选。[版本说明](docs/releases/v0.34.0-qiwolf.35.md) · [发行收据](docs/acceptance/2026-11-20-qiwolf35-release/README.md)。
