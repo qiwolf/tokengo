@@ -469,7 +469,8 @@ async fn models(
             }
         }
     }
-    // Preserve the minimal legacy shape when metadata is unknown.
+    // Keep unknown legacy context fields absent. Dynamic entries also carry the
+    // documented optional parameter extension, without fixed capacity claims.
     for model in &mut data {
         if model.get("model_parameters").is_none() { model["model_parameters"] = crate::model_parameters::unknown(true); }
         if model["context_window"].is_null() {

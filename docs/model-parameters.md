@@ -26,7 +26,7 @@ curl --fail --silent --show-error "$TOKENGO_BASE_URL/models" \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps([{ "id":m["id"], "model_parameters":m.get("model_parameters") } for m in d.get("data",[])], ensure_ascii=False, indent=2))'
 ```
 
-`model_parameters` 是 TokenGo 的可选扩展，不属于所有第三方客户端都会处理的固定 OpenAI 模型目录字段。客户端可能读取模型名却忽略参数；需要时按控制台说明手工配置。客户端填值仍须符合请求协议、所选来源及模型的实际限制。
+`model_parameters` 是 TokenGo 的可选扩展，不属于所有第三方客户端都会处理的固定 OpenAI 模型目录字段。 目录会默认返回此扩展；严格拒绝未知字段的旧客户端可能需要更新解析器。2026-10-18记录过`auto`用途/字段解析兼容问题，本版未对该历史客户端完成端到端复验，不能保证它接受新字段。客户端可能读取模型名却忽略参数；需要时按控制台说明手工配置。客户端填值仍须符合请求协议、所选来源及模型的实际限制。
 
 ### 字段如何解释
 
@@ -94,7 +94,7 @@ Key 参数查询只显示它有权调用的模型和来源投影。原生视觉�
 
 The ordinary user's portal provides **Model Parameters** before usage history, with the same ⓘ component used by administrators. Desktop hover/focus and mobile click expose selectable facts; click pins/closes and `Esc` dismisses the panel. No inference runs merely to view metadata.
 
-Gateway clients read `GET /v1/models` → `data[].model_parameters`. The portal uses `GET /api/account/keys` → `model_metadata[].model_parameters`, with the user's session grants. A more restricted Key may receive a different projection. Third-party clients may ignore this optional extension; copy verified values manually when necessary. Use the environment-based, read-only `curl` example above; it contains no real key.
+Gateway clients read `GET /v1/models` → `data[].model_parameters`. The portal uses `GET /api/account/keys` → `model_metadata[].model_parameters`, with the user's session grants. A more restricted Key may receive a different projection. The directory returns this extension by default. Legacy clients that reject unknown fields may need parser updates; the historical strict client has not been retested end to end. Third-party clients may ignore this optional extension; copy verified values manually when necessary. Use the environment-based, read-only `curl` example above; it contains no real key.
 
 | Field | Meaning |
 | --- | --- |

@@ -3407,11 +3407,12 @@ async fn the_auto_row_is_hidden_when_nothing_is_checked() {
     assert_eq!(seen.last().unwrap().model.as_str(), "真模型");
 }
 
-/// 清单里 `auto` 那一条要**只带标准字段 + vision/kind**，而且带上它这一刻真能干的那一类。
+/// auto 保留模型基本字段、vision/kind及已文档化的参数扩展，不泄漏路由结构。
 ///
 /// 缘由（2026-10-18 现网）：某客户端把清单读了以后按类型过滤，`kind` 是空的行整条不显示 ——
 /// 于是 auto 在客户端里凭空消失。以前这条还塞过 `auto` / `picks` 两个自定义字段，
-/// 客户端各写各的解析，多出来的字段会让整条被丢掉，所以一并去掉。
+/// 这些路由内部字段继续禁止；新 model_parameters 扩展只提供动态/未知说明。
+/// 历史严格解析客户端是否接受新扩展仍需单独复验，不能由本测试推断。
 #[tokio::test]
 async fn the_auto_row_looks_like_a_plain_model_and_says_what_it_can_do() {
     let f = fixture();
@@ -3440,12 +3441,32 @@ async fn the_auto_row_looks_like_a_plain_model_and_says_what_it_can_do() {
     let keys: Vec<String> = auto.as_object().unwrap().keys().cloned().collect();
     assert_eq!(
         keys,
-        vec!["created", "id", "kind", "object", "owned_by", "vision"],
-        "多一个自定义字段就可能让客户端整条丢掉：{auto}"
+        vec!["created", "id", "kind", "model_parameters", "object", "owned_by", "vision"],
+        "只允许模型基本字段、用途与已定义的参数扩展，不能混入路由内部字段：{auto}"
     );
     assert_eq!(auto["kind"], "chat", "能干对话就得说自己能干对话：{auto}");
     assert_eq!(auto["vision"], false, "{auto}");
     assert!(auto["created"].as_i64().unwrap() > 0, "created 得像个真时间：{auto}");
+    let parameters=auto["model_parameters"].clone();
+    assert_eq!(parameters["evidence"],json!({"source":"dynamic","live_capacity_verified":false}));
+    assert!(parameters["context_window"].is_null());
+    assert!(parameters["protocol"].is_null());
+    assert_eq!(parameters["context_limits"],json!({"manual":null,"source_declared":null}));
+    for field in ["source_limits","admission_bounds"] {
+        assert_eq!(parameters[field],json!({"max_input_tokens":null,"max_output_tokens":null}));
+    }
+    assert_eq!(parameters["max_input_tokens"],json!({"thinking_on":null,"thinking_off":null}));
+    for field in ["max_tokens","max_completion_tokens"] {
+        assert_eq!(parameters["output_limits"][field],json!({"thinking_on":null,"thinking_off":null,"semantics":null}));
+    }
+    for field in ["protocols","output_parameters","source_variants"] {assert_eq!(parameters[field],json!([]));}
+    assert_eq!(parameters["reasoning"]["status"],"unknown");
+    assert_eq!(parameters["reasoning"]["levels"],json!([]));
+    assert!(!parameters["constraints"].as_array().unwrap().is_empty());
+    let serialized=parameters.to_string();
+    for internal in ["\"channel_id\"","\"source_id\"","\"base_url\"","\"source_url\"","\"upstream_model\"","\"picks\"","什么都能发的渠道","对话那个","向量那个","://"] {
+        assert!(!serialized.contains(internal),"动态参数不能暴露内部来源：{serialized}");
+    }
 
     // 只有向量模型可用时，auto 说的是「我能干向量」——这样按类型过滤的客户端才留得住它
     let (s, _) = put_with_token(&f, "/api/models/对话那个/kind", &token, json!({"kind": "embeddings"})).await;
@@ -3454,6 +3475,7 @@ async fn the_auto_row_looks_like_a_plain_model_and_says_what_it_can_do() {
     assert_eq!(s, StatusCode::OK);
     let auto = v["data"].as_array().unwrap().iter().find(|x| x["id"] == "auto").unwrap();
     assert_eq!(auto["kind"], "embeddings", "{auto}");
+    assert_eq!(auto["model_parameters"],parameters,"用途变化不能将动态入口变成固定容量承诺");
 }
 
 #[tokio::test]
