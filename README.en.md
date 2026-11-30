@@ -1,6 +1,6 @@
 # TokenGo
 
-**Release in preparation: v0.34.0-qiwolf.36 — not yet published.** This release collects native-protocol vision checks, user-scoped Key/model parameters, automatic matching for official Qwen endpoints, context/output controls and the first-screen ⓘ parameter panel. [Release notes](docs/releases/v0.34.0-qiwolf.36.md) · [Model parameter reference](docs/model-parameters.md) · [Acceptance status](docs/acceptance-status.md).
+**Current stable release: [v0.34.0-qiwolf.36](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.36).** Native vision, automatic Qwen contracts and public model parameters. [Release notes](docs/releases/v0.34.0-qiwolf.36.md) · [Verified receipt](docs/acceptance/2026-12-01-qiwolf36-release/README.md).
 
 2026-11-30: Model parameter discoverability fix [Details](docs/maintenance/user-model-parameters-visibility-20261130/README.md).
 
@@ -10,9 +10,9 @@
 
 2026-11-30: deployed automatic contract matching for official Qwen platform endpoints. [Implementation and acceptance](docs/maintenance/qwen-auto-parameters-20261130/README.md). Existing public tags and assets remain unchanged.
 
-**Last verified stable release: [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35).** Responsive usage model previews and admin API Key model choices scoped to saved user grants. [Release notes](docs/releases/v0.34.0-qiwolf.35.md) · [Release receipt](docs/acceptance/2026-11-20-qiwolf35-release/README.md).
+**Previous stable release: [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35).** Responsive usage model previews and admin API Key model choices scoped to saved user grants. [Release notes](docs/releases/v0.34.0-qiwolf.35.md) · [Release receipt](docs/acceptance/2026-11-20-qiwolf35-release/README.md).
 
-**最近已核实正式版：[v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)** — 用量模型列表自适应折叠与管理员 API Key 模型候选筛选。[版本说明](docs/releases/v0.34.0-qiwolf.35.md) · [发行收据](docs/acceptance/2026-11-20-qiwolf35-release/README.md)。
+**上一正式版：[v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)** — 用量模型列表自适应折叠与管理员 API Key 模型候选筛选。[版本说明](docs/releases/v0.34.0-qiwolf.35.md) · [发行收据](docs/acceptance/2026-11-20-qiwolf35-release/README.md)。
 
 2026-11-18 main update: model specifications, same-upstream mapping dialog, and Responses configuration. Verified on the designated 237 deployment. [Version notes](docs/releases/main-2026-11-18.md) · [Production receipt](docs/acceptance/2026-11-18-model-specifications-deploy237/README.md).
 

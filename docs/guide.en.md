@@ -1,6 +1,6 @@
 # TokenGo User Guide
 
-This guide covers the current source preparing **v0.34.0-qiwolf.36 (publication pending)**. The last verified public release is [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35). Existing runtime patches and targeted acceptance records do not establish the new release's CI or artifact acceptance. Follow the [.36 notes](releases/v0.34.0-qiwolf.36.md) and [acceptance status](acceptance-status.md) for actual publication receipts.
+This guide covers released **v0.34.0-qiwolf.36**, schema51. See the [verified release receipt](acceptance/2026-12-01-qiwolf36-release/README.md) for exact CI and artifact scope.
 
 [Project home](../README.en.md) · [中文指南](guide.zh-CN.md) · [Model parameters and API](model-parameters.md) · [.35 historical receipt](acceptance/2026-11-20-qiwolf35-release/README.md)
 

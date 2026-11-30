@@ -1,6 +1,6 @@
 # TokenGo 中文使用指南
 
-本文对应准备发行 **v0.34.0-qiwolf.36（待发布）** 的当前源码。最近已核实正式版为 [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)。已部署运行补丁与专项验收不代表新版 CI、公开制品或正式发行已完成；实际收据见 [.36 版本说明](releases/v0.34.0-qiwolf.36.md)与[验收状态](acceptance-status.md)。
+本文适用于已发布的 **v0.34.0-qiwolf.36**，数据库schema51。精确源码、CI和公开制品验收见[发行收据](acceptance/2026-12-01-qiwolf36-release/README.md)。
 
 [项目首页](../README.md) · [English guide](guide.en.md) · [模型参数与API](model-parameters.md) · [.35 历史收据](acceptance/2026-11-20-qiwolf35-release/README.md)
 

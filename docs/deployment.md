@@ -1,6 +1,6 @@
 # Linux x86_64 私有站部署与回滚
 
-截至2026-12-01，最近已核实的正式版为 **[v0.34.0-qiwolf.35](releases/v0.34.0-qiwolf.35.md)**（schema50），见[发行收据](acceptance/2026-11-20-qiwolf35-release/README.md)。**[v0.34.0-qiwolf.36](releases/v0.34.0-qiwolf.36.md)**（schema51）正在发行准备；最终源码CI、标签工作流及公开制品验收完成前，不将其视为已发布包。现网schema51专项运行补丁的验收不替代.36包验收，结果见[验收状态](acceptance-status.md)。标签和包内文档保留打包时快照，后补状态维护于main与Release正文，不移动既有标签。
+当前正式版为 **[v0.34.0-qiwolf.36](releases/v0.34.0-qiwolf.36.md)**，schema51，已通过精确源码CI及公开制品独立核验。[发行收据](acceptance/2026-12-01-qiwolf36-release/README.md)列出版本、迁移、原生及容器验收范围；生产实例是否完成升级另行记录。
 
 本版新增原生协议视觉探测、Key模型“能看图”独立设置、Responses完成态自定义工具输出识别、千问精确端点自动匹配与上下文/输出联动，以及用户/管理员参数面板和授权API扩展。参数来源、未知值、用量参考及本地预留的区别见[模型参数API](model-parameters.md)；具体旧补丁验收与未测边界见[.36版本说明](releases/v0.34.0-qiwolf.36.md)。安装不会自动修改来源、价格、路由、反代或调用方参数。
 

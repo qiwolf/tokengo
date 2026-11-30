@@ -1,6 +1,6 @@
 # 模型参数与客户端配置 · Model parameters and client configuration
 
-本页说明准备发行的 **v0.34.0-qiwolf.36** 中的参数展示与 API 扩展。`.36` 仍待正式发布；最近已核实的正式版为 [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)。运行补丁、测试及公开发行分别记载，不能互相替代。
+本页说明已发布的 **v0.34.0-qiwolf.36** 中的参数展示与API扩展，实际CI和公开制品范围见[发行收据](acceptance/2026-12-01-qiwolf36-release/README.md)。
 
 [项目首页](../README.md) · [English home](../README.en.md) · [中文指南](guide.zh-CN.md) · [English guide](guide.en.md) · [验收状态](acceptance-status.md)
 
@@ -115,4 +115,4 @@ Exact official Qwen platform and Token Plan Chat URLs are recognized automatical
 
 Vision is an independent mapping setting and probes follow the configured native protocol. A catalog claim, an administrator toggle and a successful real image request are distinct evidence. Native vision success does not grant arbitrary image protocol conversion.
 
-Existing targeted regression, API and browser receipts are documented in the linked maintenance records. Small live requests do not prove 1M-input or 131k/262k-output limits. Mobile-width Chromium is not a real-device Safari test. The `.36` public release remains pending until its exact CI and artifact receipts are recorded; historical `.35` assets retain their original status.
+Existing targeted regression, API and browser receipts retain their original scope. The .36 public release and artifact checks passed; see the [verified release receipt](acceptance/2026-12-01-qiwolf36-release/README.md). Small requests do not prove maximum capacity, and mobile-width Chromium is not real-device Safari. Legacy strict-client compatibility remains unverified.
