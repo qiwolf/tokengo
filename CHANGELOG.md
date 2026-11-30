@@ -2,7 +2,7 @@
 
 ## 2026-11-30 用户模型参数与客户端 API
 
-普通用户授权模型新增可悬浮/点击的参数入口；`/v1/models.model_parameters`与个人目录共用按授权候选汇总的参数，保留未知、模式与计数语义。必要回归通过，构建与生产验收见[专项记录](docs/maintenance/user-model-parameters-20261130/README.md)。
+普通用户授权模型新增可悬浮/点击的参数入口；`/v1/models.model_parameters`与个人目录共用按授权候选汇总的参数，保留未知、模式与计数语义。必要回归、构建及普通用户API/6个页面场景、29个公网资源核对通过，已部署。生产验收见[专项记录](docs/maintenance/user-model-parameters-20261130/README.md)。
 
 ## 2026-11-30 千问上下文与输出联动
 
