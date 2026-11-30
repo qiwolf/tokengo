@@ -64,6 +64,28 @@ pub(crate) fn effective_context(c:&Connection,channel:i64,model:&str,upstream:&s
  if configured.is_some(){return Ok(configured);}
  Ok(saved_limits(c,channel,model,upstream)?.and_then(|limits|limits.max_input_tokens.zip(limits.max_output_tokens)).filter(|(input,output)|*input>0&&*output>0))
 }
+pub(crate) fn effective_context_for_request(c:&Connection,channel:i64,model:&str,upstream:&str,configured:Option<(i64,i64)>,contract:Option<&crate::parameter_contracts::Context<'_>>,body:&Value)->db::Result<Option<(i64,i64)>> {
+ if configured.is_some(){return Ok(configured);}
+ let Some(contract)=contract else{return effective_context(c,channel,model,upstream,None);};
+ let supplier=saved_limits(c,channel,model,upstream)?.unwrap_or_default();
+ if let Some(pair)=supplier.max_input_tokens.zip(supplier.max_output_tokens).filter(|(a,b)|*a>0&&*b>0){return Ok(Some(pair));}
+ if crate::parameter_contracts_china::documented_qwen_limits(contract,&json!({})).is_none(){return effective_context(c,channel,model,upstream,None);}
+ let mut controls=json!({});
+ for key in ["max_tokens","max_completion_tokens","max_output_tokens","n","reasoning_effort","reasoning","output_config","thinking","thinking_budget","enable_thinking"] {
+  if let Some(value)=body.get(key){controls[key]=value.clone();}
+ }
+ let effort=controls.get("reasoning_effort");
+ if effort.is_none() && !crate::parameter_budgets::native_thinking_override(contract,&controls) {
+  let caps=crate::reasoning_capabilities::for_mapping(c,channel,model)?;
+  if let Some(default)=caps.default_effort.filter(|_|caps.configured_default) { controls["reasoning_effort"]=json!(default); }
+ }
+ let documented=crate::parameter_contracts_china::documented_qwen_limits(contract,&controls);
+ let manual:Option<i64>=c.query_row("SELECT context_window FROM channel_context_overrides WHERE channel_id=?1 AND upstream_model=?2",rusqlite::params![channel,upstream],|row|row.get(0)).optional()?;
+ let input=supplier.max_input_tokens.or(documented.map(|v|manual.map_or(v.max_input_tokens,|limit|limit.min(v.max_input_tokens))));
+ let choices=body.get("n").and_then(Value::as_i64).filter(|n|(1..=128).contains(n)).unwrap_or(1);
+ let output=supplier.max_output_tokens.or(documented.and_then(|v|v.total_output_reservation.checked_mul(choices)));
+ Ok(input.zip(output).filter(|(input,output)|*input>0&&*output>0))
+}
 async fn discover(_auth:PanelAuth,State(state):State<SharedState>,Path(id):Path<i64>,payload:Result<Json<DiscoverInput>,axum::extract::rejection::JsonRejection>)->Result<Json<Value>,ApiError>{
  let Json(input)=payload.map_err(|_|ApiError::bad_request("Invalid limit discovery body; model is required"))?;
  if input.model.trim().is_empty()||input.model.len()>256{return Err(ApiError::bad_request("Select an enabled model on this source"));}
@@ -118,6 +140,33 @@ mod tests {
   let stored=Stored{identity:crate::reasoning_capabilities::fingerprint(c,id).unwrap(),binding_generation:generation,declaration:Declaration{channel_id:id,model:"logical".into(),upstream_model:"upstream".into(),limits:Limits{max_input_tokens:input,max_output_tokens:output},source_url:"https://fixture.invalid/v1/models".into(),discovered_at_ms:db::now_ms(),status:"supplier_declared".into(),model_matched:true,note:"supplier declaration fixture".into()}};
   db::settings::set(c,&cache_key(id,"logical"),&serde_json::to_string(&stored).unwrap()).unwrap();
  }
+ #[test]
+ fn qwen_documented_execution_bounds_work_without_saved_limits_and_preserve_overrides(){
+  use crate::{parameter_contracts::Context,protocol::Protocol};
+  let(c,id)=declaration_fixture();
+  c.execute("UPDATE channels SET base_url='https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1' WHERE id=?1",[id]).unwrap();
+  db::channels::set_models(&c,ChannelId(id),&[db::channels::ModelMapping::new("logical",Some("qwen4-max".into()),false)]).unwrap();
+  let contract=Context{base_url:"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",model:"qwen4-max",protocol:Protocol::Chat,api_version:None,is_oauth:false,profile_override:None};
+  assert_eq!(effective_context_for_request(&c,id,"logical","qwen4-max",None,Some(&contract),&json!({})).unwrap(),Some((983616,262144)));
+  assert_eq!(effective_context_for_request(&c,id,"logical","qwen4-max",None,Some(&contract),&json!({"reasoning_effort":"none"})).unwrap(),Some((991808,131072)));
+  assert_eq!(effective_context_for_request(&c,id,"logical","qwen4-max",Some((1000,2000)),Some(&contract),&json!({})).unwrap(),Some((1000,2000)));
+  crate::reasoning_capabilities::configure(&c,id,"logical",None,Some("none")).unwrap();
+  assert_eq!(effective_context_for_request(&c,id,"logical","qwen4-max",None,Some(&contract),&json!({})).unwrap(),Some((991808,131072)),"admission follows the saved default too");
+  assert_eq!(effective_context_for_request(&c,id,"logical","qwen4-max",None,Some(&contract),&json!({"reasoning_effort":"high"})).unwrap(),Some((983616,262144)),"explicit client mode wins");
+ }
+
+ #[test]
+ fn qwen_documented_execution_bounds_count_choices_and_respect_manual_context(){
+  use crate::{parameter_contracts::Context,protocol::Protocol};
+  let(c,id)=declaration_fixture();
+  c.execute("UPDATE channels SET base_url='https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1' WHERE id=?1",[id]).unwrap();
+  db::channels::set_models(&c,ChannelId(id),&[db::channels::ModelMapping::new("logical",Some("qwen4-max".into()),false)]).unwrap();
+  let contract=Context{base_url:"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",model:"qwen4-max",protocol:Protocol::Chat,api_version:None,is_oauth:false,profile_override:None};
+  assert_eq!(effective_context_for_request(&c,id,"logical","qwen4-max",None,Some(&contract),&json!({"enable_thinking":false,"n":2})).unwrap(),Some((991808,262144)));
+  c.execute("INSERT INTO channel_context_overrides(channel_id,upstream_model,context_window) VALUES(?1,'qwen4-max',32000)",[id]).unwrap();
+  assert_eq!(effective_context_for_request(&c,id,"logical","qwen4-max",None,Some(&contract),&json!({"enable_thinking":false})).unwrap(),Some((32000,131072)));
+ }
+
  #[test]
  fn effective_execution_context_prefers_explicit_values_and_requires_a_current_pair(){
   let(c,id)=declaration_fixture();

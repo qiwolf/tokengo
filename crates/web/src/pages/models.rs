@@ -243,6 +243,14 @@ fn context_badge(route: &NameRoute) -> (String, String) {
             )
         }
         None => match route.nominal_context_window.filter(|n| *n > 0) {
+            Some(tokens) if route.nominal_context_source.as_deref() == Some("official_documentation") => (
+                format!("上下文 {} · 官方文档标称", fmt::ctx(tokens)),
+                format!("{tokens} tokens；按精确供应方、型号与协议匹配的官方文档，非容量实测。{}", route.context_reason),
+            ),
+            Some(tokens) if route.nominal_context_source.as_deref().is_some_and(|source| source.starts_with("official_documentation+")) => (
+                format!("上下文 {} · 多种标称来源", fmt::ctx(tokens)),
+                format!("{tokens} tokens；官方文档与其他来源声明或标称值取保守最小值，非容量实测。{}", route.context_reason),
+            ),
             Some(tokens) if route.nominal_context_source.as_deref() == Some("models.dev") => (
                 format!("上下文 {} · models.dev 标称", fmt::ctx(tokens)),
                 format!("{tokens} tokens；models.dev 精确 ID，渠道未验证，不作为对外安全容量。{}", route.context_reason),
@@ -501,6 +509,21 @@ mod tests {
         assert_eq!(r.name,"api-stable-id");assert_eq!(r.channels,vec![2,1]);assert_eq!(provider_options(&[r.clone(),r.clone()]),vec!["Cloud","GPU"]);
         r.display_name="  ".into();assert_eq!(model_title(&r),"api-stable-id");r.sources.clear();assert!(model_matches(&r,"未分组",""));
     }
+    #[test]
+    fn qwen_documented_context_badges_distinguish_documentation_and_mixed_nominal_sources() {
+        let mut r=route("qwen-alias","chat",&[1],&[1]);
+        r.nominal_context_window=Some(1_000_000);
+        r.nominal_context_source=Some("official_documentation".into());
+        let (label,title)=context_badge(&r);
+        assert!(label.contains("官方文档标称"));
+        assert!(title.contains("非容量实测"));
+        assert!(!label.contains("上游声明"));
+        r.nominal_context_source=Some("official_documentation+models.dev".into());
+        assert!(context_badge(&r).0.contains("多种标称来源"));
+        r.context_window=Some(32768);r.context_source="user_confirmed".into();
+        assert!(context_badge(&r).0.contains("用户确认"),"manual source capacity remains the preferred badge");
+    }
+
     #[test]
     fn context_badges_keep_unknowns_and_claims_honest() {
         let mut r = route("128k-in-name", "chat", &[1], &[1]);

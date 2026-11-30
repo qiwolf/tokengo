@@ -1,5 +1,7 @@
 # TokenGo
 
+2026-11-30: Qwen context and output-limit linkage. [Implementation and acceptance](docs/maintenance/qwen-context-output-20261130/README.md).
+
 2026-11-30: deployed automatic contract matching for official Qwen platform endpoints. [Implementation and acceptance](docs/maintenance/qwen-auto-parameters-20261130/README.md). Existing public tags and assets remain unchanged.
 
 **Current stable release: [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35).** Responsive usage model previews and admin API Key model choices scoped to saved user grants. [Release notes](docs/releases/v0.34.0-qiwolf.35.md) · [Release receipt](docs/acceptance/2026-11-20-qiwolf35-release/README.md).

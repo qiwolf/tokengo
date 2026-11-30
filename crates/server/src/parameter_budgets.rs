@@ -66,6 +66,7 @@ pub fn native_thinking_override(ctx: &Context<'_>, body: &Value) -> bool {
     match parameter_contracts::provider(ctx) {
         "deepseek" | "moonshot" | "zai" | "minimax" | "mimo" => body.get("thinking").is_some(),
         "anthropic" => body.pointer("/thinking/type").and_then(Value::as_str)==Some("disabled"),
+        "dashscope" if parameter_contracts_china::documented_qwen_chat(ctx) => body.get("enable_thinking").is_some(),
         "dashscope" | "siliconflow" => body.get("enable_thinking").is_some() || body.get("thinking").is_some(),
         "gemini" => body.pointer("/extra_body/google/thinking_config").is_some(),
         "vllm" | "ollama" => body.get("think").is_some() || body.pointer("/chat_template_kwargs/enable_thinking").is_some(),
@@ -77,7 +78,9 @@ pub fn explicit_cap(body: &Value) -> bool {
     ["max_tokens", "max_completion_tokens", "max_output_tokens"].iter().any(|k| cap_value(body,*k).is_some())
 }
 
-/// `ceiling` is an independently verified source output bound, never a price cap.
+/// `ceiling` is a per-source total reservation envelope, never a price cap.
+/// It may be configured, supplier-declared or documented; it is not proof of
+/// upstream hard-limit enforcement. Answer-only and total caps stay distinct.
 /// An answer-only cap never stands in for an unknown amount of paid reasoning.
 pub fn output_bound(ctx: &Context<'_>, body: &Value, ceiling: Option<i64>, choices: i64) -> Result<i64, String> {
     if choices <= 0 { return Err("n must be positive".into()); }

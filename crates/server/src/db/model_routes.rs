@@ -164,13 +164,17 @@ pub(crate) fn build_routes(conn: &Connection, chans: &[channels::ChannelRow]) ->
         let mut nominal = Vec::new();
         let mut reasons = Vec::new();
         let mut registry_used = false;
+        let mut documentation_used = false;
+        let mut source_metadata_used = false;
         for ch in chans.iter().filter(|ch| usable(ch) && r.channels.contains(&ch.id)) {
             for m in ch.models.iter().filter(|m| same_model_name(&m.model, &r.name) && m.enabled) {
                 if let Some(tokens) = crate::model_registry::context_override(conn, ch.id, m)?.or_else(|| crate::capability_detector::mapped_context(&catalogs[&ch.id], m)) {
                     nominal.push(Some(tokens));
+                    source_metadata_used = true;
                 } else {
-                    registry_used = true;
                     let context = crate::model_registry::mapped(conn, ch.id, m)?;
+                    if context.source == "official_documentation" { documentation_used = true; }
+                    else { registry_used = true; }
                     nominal.push(context.tokens);
                     if context.tokens.is_none() {
                         reasons.push(format!("渠道 {}：{}", ch.id.0, context.reason));
@@ -178,14 +182,21 @@ pub(crate) fn build_routes(conn: &Connection, chans: &[channels::ChannelRow]) ->
                 }
             }
         }
-        if registry_used {
+        if registry_used || documentation_used {
             r.nominal_context_window = crate::capability_detector::conservative_context(nominal);
-            r.nominal_context_source = r.nominal_context_window.map(|_| "models.dev".into());
+            r.nominal_context_source = r.nominal_context_window.map(|_| {
+                if documentation_used && registry_used { "official_documentation+models.dev" }
+                else if documentation_used && source_metadata_used { "official_documentation+source_metadata" }
+                else if documentation_used { "official_documentation" }
+                else { "models.dev" }.into()
+            });
         }
         r.context_reason = if r.context_window.is_some() {
             if manual_used { "用户确认的渠道容量优先；跨可用映射取保守最小值".into() } else { "上游声明；不是渠道容量实测".into() }
         } else if r.nominal_context_window.is_some() {
-            "models.dev 精确身份；仅标称上下文，渠道容量未验证；取可用映射最小值".into()
+            if documentation_used {
+                "官方文档按精确供应方、型号与协议匹配；非容量实测；与其他可用映射的确认值或标称值取保守最小值".into()
+            } else { "models.dev 精确身份；仅标称上下文，渠道容量未验证；取可用映射最小值".into() }
         } else if reasons.is_empty() {
             "没有可用渠道上下文依据".into()
         } else {

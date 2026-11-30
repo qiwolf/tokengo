@@ -1128,7 +1128,7 @@ async fn registry_get(
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::db::DbError::from)?;
     Ok(Json(
-        serde_json::json!({"identity":identity,"tokens":context.tokens,"reason":context.reason,"upstream_context":verified,"override_tokens":crate::model_registry::context_override(&conn,channel,&mapping)?,"entries":entries}),
+        serde_json::json!({"identity":identity,"tokens":context.tokens,"reason":context.reason,"context_source":context.source,"upstream_context":verified,"override_tokens":crate::model_registry::context_override(&conn,channel,&mapping)?,"entries":entries}),
     ))
 }
 

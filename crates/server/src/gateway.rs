@@ -700,6 +700,35 @@ fn billing_bound(
 fn billing_bound_with_context(body:&mut Value,endpoint:EndpointKind,price:Option<&crate::db::billing::Price>,context:Option<(i64,i64)>)->Result<(i64,i64),ApiError> {
     billing_bound_with_contract(body,endpoint,price,context,None)
 }
+/// Source-native controls for admission. Foreign extension fields must never
+/// change a native Chat provider's reasoning mode or input reservation.
+fn admission_budget_projection(c:&rusqlite::Connection,channel:i64,model:&str,protocol:crate::protocol::Protocol,contract:&crate::parameter_contracts::Context<'_>,body:&Value)->Value {
+    let native=contract.protocol;
+    let mut projection=Value::Object(serde_json::Map::new());
+    for key in ["max_tokens","max_completion_tokens","max_output_tokens","n","reasoning_effort","reasoning","output_config","thinking","thinking_budget","enable_thinking","think","chat_template_kwargs"] {
+        if let Some(value)=body.get(key) {projection[key]=value.clone();}
+    }
+    if protocol!=native {
+        let effort=match protocol {crate::protocol::Protocol::Chat=>body.get("reasoning_effort"),crate::protocol::Protocol::Responses=>body.pointer("/reasoning/effort"),crate::protocol::Protocol::Messages=>body.pointer("/output_config/effort")};
+        if let Some(effort)=effort {match native {
+            crate::protocol::Protocol::Chat=>projection["reasoning_effort"]=effort.clone(),
+            crate::protocol::Protocol::Responses=>projection["reasoning"]=serde_json::json!({"effort":effort}),
+            crate::protocol::Protocol::Messages=>projection["output_config"]=serde_json::json!({"effort":effort}),
+        }}
+    }
+    let effort_present=match native {crate::protocol::Protocol::Chat=>projection.get("reasoning_effort").is_some(),crate::protocol::Protocol::Responses=>projection.pointer("/reasoning/effort").is_some(),crate::protocol::Protocol::Messages=>projection.pointer("/output_config/effort").is_some()};
+    if !effort_present && !crate::parameter_budgets::native_thinking_override(contract,&projection) {
+        if let Ok(caps)=crate::reasoning_capabilities::for_mapping(&c,channel,model) {
+            if let Some(default)=caps.default_effort.filter(|_|caps.configured_default) {match native {
+                crate::protocol::Protocol::Chat=>projection["reasoning_effort"]=Value::String(default),
+                crate::protocol::Protocol::Responses=>projection["reasoning"]=serde_json::json!({"effort":default}),
+                crate::protocol::Protocol::Messages=>projection["output_config"]=serde_json::json!({"effort":default}),
+            }}
+        }
+    }
+    projection
+}
+
 fn billing_bound_with_contract(body:&mut Value,endpoint:EndpointKind,price:Option<&crate::db::billing::Price>,context:Option<(i64,i64)>,contract:Option<&crate::parameter_contracts::Context<'_>>)->Result<(i64,i64),ApiError> {
     let mut plan = crate::request_plan::RequestPlan::prepare(body, |outgoing| {
         let bounds = billing_bound_with_contract_inner(outgoing, endpoint, price, context, contract)?;
@@ -1306,7 +1335,11 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
             ).map_err(crate::db::DbError::from)?;
             let managed_openai=crate::oauth_external::channel_managed_openai(&c,candidate.channel.id.0)
                 .map_err(|_|ApiError::internal("OAuth source identity unavailable"))?;
-            let candidate_context=if has_oauth {oauth_bound} else {crate::routes::model_limits::effective_context(&c,candidate.channel.id.0,&candidate.name,candidate.channel.upstream_model(&candidate.name),candidate.protocols.context_bounds())?};
+            let candidate_contract=req.endpoint.protocol().and_then(|protocol|candidate.protocols.select(protocol))
+                .map(|native|parameter_context(&candidate.channel,candidate.channel.upstream_model(&candidate.name),native,&candidate.protocols,managed_openai));
+            let candidate_projection=candidate_contract.as_ref().zip(req.endpoint.protocol())
+                .map(|(contract,protocol)|admission_budget_projection(&c,candidate.channel.id.0,&candidate.name,protocol,contract,&req.body));
+            let candidate_context=if has_oauth {oauth_bound} else {crate::routes::model_limits::effective_context_for_request(&c,candidate.channel.id.0,&candidate.name,candidate.channel.upstream_model(&candidate.name),candidate.protocols.context_bounds(),candidate_contract.as_ref(),candidate_projection.as_ref().unwrap_or(&req.body))?};
             if !has_oauth && candidate.protocols.context_bounds().is_none() {
                 if let Some((input,_))=candidate_context {
                     admitted_discovery_inputs.insert((candidate.channel.id.0,candidate.name.clone()),input);
@@ -1318,30 +1351,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                 let native = match candidate.protocols.select(protocol) {Some(native)=>native,None=>continue};
                 let contract = parameter_context(&candidate.channel,
                     candidate.channel.upstream_model(&candidate.name), native, &candidate.protocols, managed_openai);
-                // Budget projection contains controls only, never a clone of a large
-                // user message/image body for each route candidate.
-                let mut projection=Value::Object(serde_json::Map::new());
-                for key in ["max_tokens","max_completion_tokens","max_output_tokens","n","reasoning_effort","reasoning","output_config","thinking","thinking_budget","enable_thinking","think","chat_template_kwargs"] {
-                    if let Some(value)=req.body.get(key) {projection[key]=value.clone();}
-                }
-                if protocol!=native {
-                    let effort=match protocol {crate::protocol::Protocol::Chat=>req.body.get("reasoning_effort"),crate::protocol::Protocol::Responses=>req.body.pointer("/reasoning/effort"),crate::protocol::Protocol::Messages=>req.body.pointer("/output_config/effort")};
-                    if let Some(effort)=effort {match native {
-                        crate::protocol::Protocol::Chat=>projection["reasoning_effort"]=effort.clone(),
-                        crate::protocol::Protocol::Responses=>projection["reasoning"]=serde_json::json!({"effort":effort}),
-                        crate::protocol::Protocol::Messages=>projection["output_config"]=serde_json::json!({"effort":effort}),
-                    }}
-                }
-                let effort_present=match native {crate::protocol::Protocol::Chat=>projection.get("reasoning_effort").is_some(),crate::protocol::Protocol::Responses=>projection.pointer("/reasoning/effort").is_some(),crate::protocol::Protocol::Messages=>projection.pointer("/output_config/effort").is_some()};
-                if !effort_present && !crate::parameter_budgets::native_thinking_override(&contract,&projection) {
-                    if let Ok(caps)=crate::reasoning_capabilities::for_mapping(&c,candidate.channel.id.0,&candidate.name) {
-                        if let Some(default)=caps.default_effort.filter(|_|caps.configured_default) {match native {
-                            crate::protocol::Protocol::Chat=>projection["reasoning_effort"]=Value::String(default),
-                            crate::protocol::Protocol::Responses=>projection["reasoning"]=serde_json::json!({"effort":default}),
-                            crate::protocol::Protocol::Messages=>projection["output_config"]=serde_json::json!({"effort":default}),
-                        }}
-                    }
-                }
+                let mut projection=candidate_projection.clone().unwrap_or_else(||admission_budget_projection(&c,candidate.channel.id.0,&candidate.name,protocol,&contract,&req.body));
                 let ceiling = candidate_context;
                 if default_output && !managed_openai {
                     let per_choice = 4096.min(ceiling.map(|value| value.1 / choices).unwrap_or(4096));
@@ -1411,8 +1421,12 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                         |r| r.get(0),
                     )
                     .map_err(crate::db::DbError::from)?;
+                let candidate_contract=req.endpoint.protocol().and_then(|protocol|candidate.protocols.select(protocol))
+                    .map(|native|parameter_context(&candidate.channel,candidate.channel.upstream_model(&candidate.name),native,&candidate.protocols,false));
+                let candidate_projection=candidate_contract.as_ref().zip(req.endpoint.protocol())
+                    .map(|(contract,protocol)|admission_budget_projection(&c,candidate.channel.id.0,&candidate.name,protocol,contract,&req.body));
                 let context = if has_oauth {oauth_bound} else {
-                    crate::routes::model_limits::effective_context(&c,candidate.channel.id.0,&candidate.name,candidate.channel.upstream_model(&candidate.name),candidate.protocols.context_bounds())?
+                    crate::routes::model_limits::effective_context_for_request(&c,candidate.channel.id.0,&candidate.name,candidate.channel.upstream_model(&candidate.name),candidate.protocols.context_bounds(),candidate_contract.as_ref(),candidate_projection.as_ref().unwrap_or(&req.body))?
                 };
                 let bound = context.map(|v| v.0).or(crate::db::billing::price(
                     &c,
@@ -2079,11 +2093,12 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                     }
 
                     let price = crate::db::billing::price(&c, name, channel.id.0)?;
+                    let parameter_contract=upstream_protocol.map(|native|parameter_context(channel,&sent_model,native,protocols,false));
                     let context = match oauth.as_ref() {
                         Some(credential) => credential
                             .max_input_tokens
                             .zip(credential.max_output_tokens),
-                        None => crate::routes::model_limits::effective_context(&c,channel.id.0,name,&sent_model,protocols.context_bounds())?,
+                        None => crate::routes::model_limits::effective_context_for_request(&c,channel.id.0,name,&sent_model,protocols.context_bounds(),parameter_contract.as_ref(),&body)?,
                     };
                     let image_input = req.endpoint.has_image(&req.body);
                     let tpm_limited = current.effective_policy().tpm.is_some()
@@ -2114,7 +2129,6 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                     } else if managed_openai {
                         subscription_bound(&body, price.as_ref(), context)
                     } else {
-                        let parameter_contract=upstream_protocol.map(|native|parameter_context(channel,&sent_model,native,protocols,false));
                         let outgoing_endpoint=match upstream_protocol {
                             Some(crate::protocol::Protocol::Responses)=>EndpointKind::Responses,
                             Some(crate::protocol::Protocol::Messages)=>EndpointKind::Messages,
@@ -4731,6 +4745,26 @@ pub fn status_code_of(resp: &reqwest::Response) -> u16 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn qwen_documented_admission_projection_uses_native_controls_and_preserves_saved_defaults() {
+        use crate::protocol::Protocol;
+        let c=crate::db::open_in_memory().unwrap();
+        let url="https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1";
+        let id=crate::db::channels::create(&c,&crate::db::channels::NewChannel{name:"qwen-projection".into(),base_url:url.into(),enabled:true,unwrap_envelope:false,max_concurrent:0}).unwrap();
+        crate::db::channels::set_models(&c,id,&[crate::db::channels::ModelMapping::new("logical",Some("qwen4-max".into()),false)]).unwrap();
+        crate::reasoning_capabilities::configure(&c,id.0,"logical",None,Some("none")).unwrap();
+        let contract=crate::parameter_contracts::Context{base_url:url,model:"qwen4-max",protocol:Protocol::Chat,api_version:None,is_oauth:false,profile_override:None};
+        let foreign=json!({"reasoning":{"effort":"high"},"thinking":{}});
+        let native=admission_budget_projection(&c,id.0,"logical",Protocol::Chat,&contract,&foreign);
+        assert_eq!(native["reasoning_effort"],"none","foreign Chat extensions do not override a configured native default");
+        assert_eq!(crate::parameter_contracts_china::documented_qwen_limits(&contract,&native).unwrap().max_input_tokens,991808);
+        let converted=admission_budget_projection(&c,id.0,"logical",Protocol::Responses,&contract,&json!({"reasoning":{"effort":"high"}}));
+        assert_eq!(converted["reasoning_effort"],"high","recognized client protocol controls are projected before input admission");
+        assert_eq!(crate::parameter_contracts_china::documented_qwen_limits(&contract,&converted).unwrap().max_input_tokens,983616);
+        let enabled=admission_budget_projection(&c,id.0,"logical",Protocol::Chat,&contract,&json!({"enable_thinking":true}));
+        assert!(enabled.get("reasoning_effort").is_none());
+    }
 
     #[test]
     fn explicit_source_cap_is_rejected_without_clamping_and_warmup_keeps_zero() {

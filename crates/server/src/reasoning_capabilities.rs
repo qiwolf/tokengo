@@ -689,6 +689,7 @@ pub fn apply_defaults_and_validate(
         }
     } else if caps.configured_default
         && !(deepseek && protocol != Protocol::Responses && body.get("thinking").is_some())
+        && !(qwen && body.get("enable_thinking").is_some())
     {
         if caps.status == "unknown"
             && settings(c, id, model)
@@ -1053,6 +1054,17 @@ mod tests {
 
     fn deepseek_metadata() -> Value {
         json!({"effort":{"supported_levels":["low","high","max"],"default_level":"high"}})
+    }
+
+    #[test]
+    fn qwen_native_thinking_controls_precede_saved_effort_defaults() {
+        let(c,id)=portable_source("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","qwen4-max",json!({}));
+        for (default,enabled) in [("high",false),("none",true)] {
+            configure(&c,id,"public",None,Some(default)).unwrap();
+            let mut body=json!({"enable_thinking":enabled});
+            apply_defaults_and_validate(&c,id,"public","qwen4-max",Protocol::Chat,&mut body).unwrap();
+            assert_eq!(body,json!({"enable_thinking":enabled}),"native control must not acquire a conflicting effort default");
+        }
     }
 
     #[test]

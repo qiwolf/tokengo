@@ -508,3 +508,65 @@ async fn user_confirmed_capacity_alias_auto_minimum_restart_and_invalidation() {
     }
     drop(state); std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn qwen_context_channel(c: &rusqlite::Connection, url: &str, public: &str, upstream: &str) -> tokengo_shared::ChannelId {
+    let id=channels::create(c,&NewChannel {name:format!("qwen-context-{}",uuid::Uuid::new_v4()),base_url:url.into(),enabled:true,unwrap_envelope:false,max_concurrent:0}).unwrap();
+    channels::set_models(c,id,&[ModelMapping::new(public,Some(upstream.into()),false)]).unwrap();
+    id
+}
+
+#[test]
+fn qwen_documented_context_fills_new_and_existing_official_sources_without_rewriting_registry() {
+    let c=db::open_in_memory().unwrap();
+    for (url,upstream) in [
+        ("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","qwen3.8-max"),
+        ("https://maas.qianwenaiapi.com/compatible-mode/v1/","qwen3.8-flash"),
+        ("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","qwen4-max"),
+    ] {
+        let id=qwen_context_channel(&c,url,"logical",upstream);
+        let mapping=ModelMapping::new("logical",Some(upstream.into()),false);
+        // No models.dev cache and no administrator association is necessary.
+        let value=model_registry::mapped(&c,id,&mapping).unwrap();
+        assert_eq!(value.tokens,Some(1_000_000));
+        assert!(value.reason.contains("官方文档")&&value.reason.contains("非容量实测"));
+        c.execute("UPDATE registry_context_status SET fetched_at=?1,error='' WHERE id=1",[db::now_ms()]).unwrap();
+        c.execute("INSERT OR REPLACE INTO registry_context(model_id,context_window,reason) VALUES(?1,NULL,'登记 ID 有歧义')",[upstream]).unwrap();
+        assert_eq!(model_registry::mapped(&c,id,&mapping).unwrap().tokens,Some(1_000_000));
+        let unchanged: Option<i64>=c.query_row("SELECT context_window FROM registry_context WHERE model_id=?1",[upstream],|r|r.get(0)).unwrap();
+        assert_eq!(unchanged,None,"official fallback must not rewrite an ambiguous shared registry row");
+        c.execute("INSERT OR REPLACE INTO registry_context VALUES('explicit/selected',8192,'explicit fixture')",[]).unwrap();
+        c.execute("INSERT INTO registry_associations(channel_id,model_name,upstream_model,model_id) VALUES(?1,'logical',?2,'explicit/selected')",rusqlite::params![id.0,upstream]).unwrap();
+        assert_eq!(model_registry::mapped(&c,id,&mapping).unwrap().tokens,Some(8192),"an explicit association remains authoritative");
+    }
+    let unsafe_id=qwen_context_channel(&c,"https://token-plan.maas.qianwenaiapi.com.evil.invalid/compatible-mode/v1","other","qwen4-max");
+    let mapping=ModelMapping::new("other",Some("qwen4-max".into()),false);
+    assert_eq!(model_registry::mapped(&c,unsafe_id,&mapping).unwrap().tokens,None);
+    let native_id=qwen_context_channel(&c,"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","native","qwen4-max");
+    let mut caps=tokengo_server::protocol_config::Capabilities::default();caps.parameter_profile=Some("native".into());
+    tokengo_server::protocol_config::save(&c,native_id.0,&caps).unwrap();
+    let mapping=ModelMapping::new("native",Some("qwen4-max".into()),false);
+    assert_eq!(model_registry::mapped(&c,native_id,&mapping).unwrap().tokens,None);
+}
+
+#[test]
+fn qwen_documented_context_route_aggregation_keeps_unknown_targets_and_manual_capacity() {
+    let c=db::open_in_memory().unwrap();
+    let official=qwen_context_channel(&c,"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","logical","qwen4-max");
+    let route=model_routes::routes_for(&c,"logical").unwrap().unwrap();
+    assert_eq!(route.context_window,None,"documentation must not masquerade as confirmed capacity");
+    assert_eq!(route.nominal_context_window,Some(1_000_000));
+    assert_eq!(route.nominal_context_source.as_deref(),Some("official_documentation"));
+    let other=qwen_context_channel(&c,"https://proxy.invalid/v1","logical","qwen4-max");
+    assert_eq!(model_routes::routes_for(&c,"logical").unwrap().unwrap().nominal_context_window,None,"one undocumented target keeps the public aggregate unknown");
+    let row=channels::get(&c,other).unwrap().unwrap();
+    channels::update(&c,other,&row.name,&row.base_url,false,false,0).unwrap();
+    c.execute("INSERT INTO channel_context_overrides(channel_id,upstream_model,context_window) VALUES(?1,'qwen4-max',32768)",[official.0]).unwrap();
+    let route=model_routes::routes_for(&c,"logical").unwrap().unwrap();
+    assert_eq!(route.context_window,Some(32768));
+    assert_eq!(route.context_source.as_deref(),Some("user_confirmed"));
+    qwen_context_channel(&c,"https://maas.qianwenaiapi.com/compatible-mode/v1","logical","qwen3.8-max");
+    let route=model_routes::routes_for(&c,"logical").unwrap().unwrap();
+    assert_eq!(route.context_window,None);
+    assert_eq!(route.nominal_context_window,Some(32768));
+    assert_eq!(route.nominal_context_source.as_deref(),Some("official_documentation+source_metadata"),"a manual minimum must not be relabeled as the official model context");
+}

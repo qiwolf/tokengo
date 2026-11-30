@@ -116,3 +116,58 @@ async fn deepseek_summary_replay_preserves_real_supplier_parameter_rejection() {
     assert!(!text.contains("explicit_session_required"),"a supplier parameter error must not be replaced with a local session gate");
     assert!(f.seen.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn qwen_documented_total_reservation_ignores_smaller_price_reference_without_mutating_caps() {
+    let mut f=Fixture::new("dashscope","qwen3.8-max",Protocol::Chat).await;
+    f.key={let c=f.state.conn();
+        let channel=c.query_row("SELECT id FROM channels WHERE name='source-contract'",[],|r|r.get::<_,i64>(0)).unwrap();
+        tokengo_server::protocol_config::save(&c,channel,&Capabilities {parameter_profile:Some("dashscope".into()),native:vec![Protocol::Chat],..Default::default()}).unwrap();
+        let user=db::identity::create_user(&c,"bounded owner","user",&db::identity::Policy {tpm:Some(10000),..Default::default()}).unwrap();
+        db::identity::create_key(&c,user.id,"bounded-client",&Default::default(),None,None).unwrap().1
+    };
+    let(code,text)=f.call(Protocol::Chat,json!({"max_tokens":128})).await;
+    assert_eq!(code,429,"unknown thinking needs the documented conservative total reservation, not price estimate: {text}");
+    assert!(f.seen.lock().unwrap().is_empty(),"reject before sending to supplier");
+    let(code,text)=f.call(Protocol::Chat,json!({"max_tokens":128,"reasoning_effort":"low"})).await;
+    assert_eq!(code,200,"small explicit thinking budget fits: {text}");
+    {let seen=f.seen.lock().unwrap();assert_eq!(seen[0]["max_tokens"],128);assert_eq!(seen[0]["reasoning_effort"],"low");assert!(seen[0].get("thinking_budget").is_none());}
+    let(code,text)=f.call(Protocol::Chat,json!({"max_tokens":null,"max_completion_tokens":128})).await;
+    assert_eq!(code,200,"inclusive cap bounds total: {text}");
+    assert_eq!(f.seen.lock().unwrap()[1]["max_completion_tokens"],128);
+}
+
+#[tokio::test]
+async fn qwen_documented_multiple_choices_and_effort_precedence_keep_legal_wire_caps() {
+    let f=Fixture::new("dashscope","qwen4-max",Protocol::Chat).await;
+    {let c=f.state.conn();let channel=c.query_row("SELECT id FROM channels WHERE name='source-contract'",[],|r|r.get::<_,i64>(0)).unwrap();
+     tokengo_server::protocol_config::save(&c,channel,&Capabilities {parameter_profile:Some("dashscope".into()),native:vec![Protocol::Chat],..Default::default()}).unwrap();}
+    for request in [json!({"n":2,"max_tokens":100000,"enable_thinking":false}),json!({"max_tokens":200000,"reasoning_effort":"high","enable_thinking":false})] {
+        let(code,text)=f.call(Protocol::Chat,request.clone()).await;assert_eq!(code,200,"{request}: {text}");
+        let seen=f.seen.lock().unwrap();let sent=seen.last().unwrap();
+        assert_eq!(sent["max_tokens"],request["max_tokens"],"never shrink an explicit valid cap");
+        assert_eq!(sent["enable_thinking"],false);
+    }
+    let seen=f.seen.lock().unwrap();assert_eq!(seen[0]["n"],2);assert_eq!(seen[1]["reasoning_effort"],"high");
+}
+
+#[tokio::test]
+async fn qwen_documented_off_mode_keeps_supported_native_and_converted_paths_consistent() {
+    let mut f=Fixture::new("dashscope","qwen3.8-max",Protocol::Chat).await;
+    f.key={let c=f.state.conn();let channel=c.query_row("SELECT id FROM channels WHERE name='source-contract'",[],|r|r.get::<_,i64>(0)).unwrap();
+        db::channels::set_models(&c,tokengo_shared::ChannelId(channel),&[db::channels::ModelMapping::new("logical",Some("qwen3.8-max".into()),true)]).unwrap();
+        tokengo_server::protocol_config::save(&c,channel,&Capabilities {parameter_profile:Some("dashscope".into()),native:vec![Protocol::Chat],allow_conversion:true,..Default::default()}).unwrap();
+        let user=db::identity::create_user(&c,"image bounded owner","user",&db::identity::Policy {tpm:Some(2000000),..Default::default()}).unwrap();
+        db::identity::create_key(&c,user.id,"image-bounded-client",&Default::default(),None,None).unwrap().1
+    };
+    let input=json!([{"role":"user","content":[{"type":"input_text","text":"hi"},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=="}]}]);
+    let(code,text)=f.call(Protocol::Responses,json!({"reasoning":{"effort":"none"}})).await;
+    assert_eq!(code,200,"supported text conversion keeps explicit off intent: {text}");
+    let image_url=input[0]["content"][1]["image_url"].clone();
+    let(code,text)=f.call(Protocol::Chat,json!({"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":image_url}}]}],"reasoning_effort":"none"})).await;
+    assert_eq!(code,200,"native image off mode keeps admission and outgoing input envelopes equal: {text}");
+    let(code,text)=f.call(Protocol::Responses,json!({"input":input,"reasoning":{"effort":"none"}})).await;
+    assert_eq!(code,400,"image protocol conversion remains unsupported: {text}");
+    assert!(text.contains("Image conversion is not supported"));
+    let seen=f.seen.lock().unwrap();assert_eq!(seen.len(),2);assert!(seen.iter().all(|body|body["enable_thinking"]==false));
+}

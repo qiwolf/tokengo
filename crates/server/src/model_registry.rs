@@ -1,4 +1,4 @@
-//! Nominal models.dev metadata. Never a channel-capacity measurement or routing limit.
+//! Nominal exact-provider documentation and models.dev metadata. Never a channel-capacity measurement or routing limit.
 use crate::{
     db::{self, channels, now_ms},
     SharedState,
@@ -19,6 +19,7 @@ const MAX_AGE: i64 = 30 * DAY;
 pub struct Context {
     pub tokens: Option<i64>,
     pub reason: String,
+    pub source: &'static str,
 }
 
 /// Strict case-sensitive registry identifiers only; no family, suffix or fuzzy matching.
@@ -51,6 +52,7 @@ pub fn parse(body: &[u8]) -> Result<BTreeMap<String, Context>, String> {
                 }
                 let candidate = Context {
                     tokens,
+                    source: "models.dev",
                     reason: if tokens.is_some() {
                         "精确登记 ID；仅标称上下文，渠道容量未验证"
                     } else {
@@ -60,7 +62,7 @@ pub fn parse(body: &[u8]) -> Result<BTreeMap<String, Context>, String> {
                 };
                 out.entry(id).and_modify(|old| {
                     if old != &candidate {
-                        *old = Context { tokens: None, reason: "登记 ID 有歧义：各提供方上下文冲突或缺失".into() };
+                        *old = Context { tokens: None, source: "models.dev", reason: "登记 ID 有歧义：各提供方上下文冲突或缺失".into() };
                     }
                 }).or_insert(candidate);
                 if out.len() > MAX_KEYS {
@@ -91,6 +93,22 @@ pub fn associated(conn: &Connection, channel: tokengo_shared::ChannelId, mapping
 
 pub fn mapped(conn: &Connection, channel: tokengo_shared::ChannelId, mapping: &channels::ModelMapping) -> db::Result<Context> {
     let identity = associated(conn, channel, mapping)?;
+    // Explicit registry associations retain their exact ID and freshness rules.
+    // A source-bound documentary contract does not depend on models.dev cache
+    // freshness, nor does it repair/overwrite ambiguous shared registry rows.
+    if identity.is_none() {
+        let base: Option<String> = conn.query_row("SELECT base_url FROM channels WHERE id=?1", [channel.0], |row| row.get(0)).optional()?;
+        if let Some(base) = base {
+            let caps = crate::protocol_config::load(conn, channel.0)?;
+            let protocol = caps.native.first().copied().unwrap_or(crate::protocol::Protocol::Chat);
+            let context = crate::parameter_contracts::Context { base_url: &base, model: upstream(mapping),
+                protocol, api_version: None, is_oauth: false, profile_override: caps.parameter_profile.as_deref() };
+            if let Some(limits) = crate::parameter_contracts_china::documented_qwen_limits(&context, &serde_json::json!({})) {
+                return Ok(Context { tokens: Some(limits.context_window), source: "official_documentation",
+                    reason: "官方文档的精确供应方、型号与协议标称上下文；非容量实测，不等于当前账号权益或来源硬限制实测".into() });
+            }
+        }
+    }
     let name = identity.as_deref().unwrap_or_else(|| upstream(mapping));
     let (at, error): (i64, String) = conn.query_row(
         "SELECT fetched_at,error FROM registry_context_status WHERE id=1",
@@ -99,6 +117,7 @@ pub fn mapped(conn: &Connection, channel: tokengo_shared::ChannelId, mapping: &c
     )?;
     if at == 0 || now_ms().saturating_sub(at) > MAX_AGE {
         return Ok(Context {
+            source: "models.dev",
             tokens: None,
             reason: format!(
                 "models.dev {}{}",
@@ -121,6 +140,7 @@ pub fn mapped(conn: &Connection, channel: tokengo_shared::ChannelId, mapping: &c
             [name],
             |r| {
                 Ok(Context {
+                    source: "models.dev",
                     tokens: r.get(0)?,
                     reason: r.get(1)?,
                 })
@@ -128,6 +148,7 @@ pub fn mapped(conn: &Connection, channel: tokengo_shared::ChannelId, mapping: &c
         )
         .optional()?
         .unwrap_or(Context {
+            source: "models.dev",
             tokens: None,
             reason: format!("{name} 没有精确 models.dev ID；不会推测自定义别名"),
         }))
