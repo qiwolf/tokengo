@@ -666,7 +666,12 @@ fn to_upstream_model(entry: &serde_json::Value) -> Option<UpstreamModel> {
         owned_by: first_string(o, &OWNER_KEYS),
         ..Default::default()
     };
-    m.context_window = first_positive_int(o, &CONTEXT_KEYS);
+    m.context_window = first_positive_int(o, &CONTEXT_KEYS).or_else(|| {
+        // Explicit catalog capacity only. Training length and generation defaults
+        // describe different things and must never stand in for this window.
+        ["/limit/context", "/limits/context", "/meta/n_ctx"].iter()
+            .find_map(|path| entry.pointer(path).and_then(serde_json::Value::as_i64).filter(|v| *v > 0))
+    });
     if let Some((note, free)) = price_hint(o) {
         m.price_note = Some(note);
         m.is_free = free;
@@ -1244,6 +1249,18 @@ mod tests {
     }
 
     // ---------- 拉清单时把上游说的"信息"也带回来 ----------
+
+    #[test]
+    fn nested_catalog_windows_do_not_use_training_length_or_generation_defaults() {
+        let cat = parse_model_catalog(r#"{"data":[
+          {"id":"go","limit":{"context":1000000,"output":384000}},
+          {"id":"local","meta":{"n_ctx":131072,"n_ctx_train":262144}},
+          {"id":"training-only","meta":{"n_ctx_train":262144},"n_predict":-1},
+          {"id":"explicit","context_window":8192,"meta":{"n_ctx":4096}}
+        ]}"#);
+        assert_eq!(cat.iter().map(|m|m.context_window).collect::<Vec<_>>(),
+                   vec![Some(1000000),Some(131072),None,Some(8192)]);
+    }
 
     /// OpenAI 形状：名字 + 归属方。上游没给的字段（上下文/价格/能不能收图）
     /// **一个都不许凭空出现** —— 界面据此决定显示哪些小标签。
