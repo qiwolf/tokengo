@@ -45,13 +45,18 @@ pub(crate) fn parameter_lines(p: &Value) -> Vec<(String, String)> {
     lines
 }
 
+fn desktop_hover() -> bool {
+    web_sys::window().and_then(|w|w.match_media("(hover: hover) and (pointer: fine) and (min-width: 641px)").ok().flatten()).is_some_and(|m|m.matches())
+}
+
 #[component]
 pub(crate) fn ModelParameters(name: String, parameters: Value) -> impl IntoView {
     let open = RwSignal::new(false);
     let pinned = RwSignal::new(false);
     let focused = RwSignal::new(false);
+    let hover_dismissed = RwSignal::new(false);
     let escape = leptos::leptos_dom::helpers::window_event_listener(leptos::ev::keydown, move |e| {
-        if e.key()=="Escape" { pinned.set(false); open.set(false); }
+        if e.key()=="Escape" && open.get_untracked() { pinned.set(false); hover_dismissed.set(true); open.set(false); }
     });
     on_cleanup(move ||escape.remove());
     let title = format!("{name} 的模型参数");
@@ -62,7 +67,7 @@ pub(crate) fn ModelParameters(name: String, parameters: Value) -> impl IntoView 
     let constraints = parameters["constraints"].as_array().map(|a|a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
     view! {
         <div class="model-parameter-entry" on:mouseleave=move |_| { if !pinned.get_untracked() && !focused.get_untracked() { open.set(false); } }
-            on:focusin=move |_| { focused.set(true); open.set(true); }
+            on:focusin=move |_| { focused.set(true); hover_dismissed.set(false); open.set(true); }
             on:focusout=move |e| {
                 let inside = e.current_target().and_then(|root|root.dyn_into::<web_sys::Node>().ok()).is_some_and(|root|
                     e.related_target().and_then(|next|next.dyn_into::<web_sys::Node>().ok()).is_some_and(|next|root.contains(Some(&next))));
@@ -72,8 +77,13 @@ pub(crate) fn ModelParameters(name: String, parameters: Value) -> impl IntoView 
             <div class="model-parameter-heading"><code>{name}</code>
                 <button type="button" class="model-parameter-trigger ghost" aria-label=title.clone() aria-controls=panel_id.clone()
                     aria-expanded=move ||open.get().to_string()
-                    on:mouseenter=move |_|open.set(true)
-                    on:click=move |_| { let next=!pinned.get_untracked(); pinned.set(next); open.set(next); }>
+                    on:mouseenter=move |_| { if desktop_hover() && !hover_dismissed.get_untracked() { open.set(true); } }
+                    on:mousemove=move |e| {
+                        // Layout/scroll anchoring can synthesize enter events on
+                        // dismissal; only an actual pointer move can reopen it.
+                        if desktop_hover() && (e.movement_x()!=0 || e.movement_y()!=0) { hover_dismissed.set(false); open.set(true); }
+                    }
+                    on:click=move |_| { let next=!pinned.get_untracked(); pinned.set(next); hover_dismissed.set(!next); open.set(next); }>
                     <span aria-hidden="true">"ⓘ"</span><span>"参数"</span>
                 </button>
             </div>
