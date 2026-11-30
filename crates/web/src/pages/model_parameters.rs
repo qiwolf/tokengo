@@ -68,7 +68,7 @@ pub(crate) fn ModelParameters(name: String, parameters: Value) -> impl IntoView 
     let constraints = parameters["constraints"].as_array().map(|a|a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
     view! {
         <div class="model-parameter-entry" on:mouseleave=move |_| { if !pinned.get_untracked() && !focused.get_untracked() { open.set(false); } }
-            on:focusin=move |_| { focused.set(true); hover_dismissed.set(false); open.set(true); }
+            on:focusin=move |_| { focused.set(true); hover_dismissed.set(false); if desktop_hover() { open.set(true); } }
             on:focusout=move |e| {
                 let inside = e.current_target().and_then(|root|root.dyn_into::<web_sys::Node>().ok()).is_some_and(|root|
                     e.related_target().and_then(|next|next.dyn_into::<web_sys::Node>().ok()).is_some_and(|next|root.contains(Some(&next))));
