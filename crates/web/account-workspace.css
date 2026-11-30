@@ -253,3 +253,19 @@
 @media (max-width: 640px) {
   .model-parameter-panel { position: static; max-height: none; box-shadow: none; border-inline: 0; border-bottom: 0; border-radius: 0 0 8px 8px; }
 }
+
+.portal-page .portal-model-parameters { scroll-margin-top: 80px; }
+.console-layout .console-content .portal-model-jump { min-height: 44px; }
+
+/* Administrator rows reuse the same metadata and interactions as the portal. */
+.console-content .model-observatory .score-model-list { overflow: visible; }
+.model-observatory .score-model { position: relative; }
+.model-observatory .score-model:has(.model-parameter-panel:not([hidden])) { z-index: 30; }
+.model-observatory .model-parameter-inline { position: static; border: 0; background: transparent; }
+.model-observatory .model-parameter-inline .model-parameter-heading { padding: 0; }
+.model-observatory .model-parameter-inline .model-parameter-panel { position: absolute; top: calc(100% - 4px); left: auto; right: 16px; width: min(36rem, calc(100% - 32px)); box-sizing: border-box; max-height: min(36rem, 65dvh); overflow: auto; border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow-2); }
+
+.console-content .portal-model-parameters > summary { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 12px 16px; cursor: pointer; list-style: none; }
+.portal-model-parameters > summary::-webkit-details-marker { display: none; }
+.portal-model-parameters > summary::before { content: "▸"; }
+.portal-model-parameters[open] > summary::before { content: "▾"; }

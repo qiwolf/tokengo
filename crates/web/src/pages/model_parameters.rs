@@ -51,7 +51,7 @@ fn desktop_hover() -> bool {
 }
 
 #[component]
-pub(crate) fn ModelParameters(name: String, parameters: Value) -> impl IntoView {
+pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=false)] compact: bool) -> impl IntoView {
     let open = RwSignal::new(false);
     let pinned = RwSignal::new(false);
     let focused = RwSignal::new(false);
@@ -67,7 +67,7 @@ pub(crate) fn ModelParameters(name: String, parameters: Value) -> impl IntoView 
     let lines = parameter_lines(&parameters);
     let constraints = parameters["constraints"].as_array().map(|a|a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
     view! {
-        <div class="model-parameter-entry" on:mouseleave=move |_| { if !pinned.get_untracked() && !focused.get_untracked() { open.set(false); } }
+        <div class=if compact {"model-parameter-entry model-parameter-inline"}else{"model-parameter-entry"} on:mouseleave=move |_| { if !pinned.get_untracked() && !focused.get_untracked() { open.set(false); } }
             on:focusin=move |_| { focused.set(true); hover_dismissed.set(false); if desktop_hover() { open.set(true); } }
             on:focusout=move |e| {
                 let inside = e.current_target().and_then(|root|root.dyn_into::<web_sys::Node>().ok()).is_some_and(|root|
@@ -75,7 +75,7 @@ pub(crate) fn ModelParameters(name: String, parameters: Value) -> impl IntoView 
                 focused.set(inside);
                 if !inside && !pinned.get_untracked() { open.set(false); }
             }>
-            <div class="model-parameter-heading"><code>{name}</code>
+            <div class="model-parameter-heading">{(!compact).then(||view!{<code>{name}</code>})}
                 <button type="button" class="model-parameter-trigger ghost" aria-label=title.clone() aria-controls=panel_id.clone()
                     aria-expanded=move ||open.get().to_string()
                     on:mouseenter=move |_| { if desktop_hover() && !hover_dismissed.get_untracked() { open.set(true); } }

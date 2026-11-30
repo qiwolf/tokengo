@@ -13,9 +13,19 @@ pub(crate) fn unknown(dynamic:bool)->Value {
 }
 
 pub(crate) fn for_route(c:&Connection,auth:&AuthContext,route:&NameRoute,all:&[channels::ChannelRow])->Result<Value,ApiError>{
+    for_scope(c,Some(auth),route,all)
+}
+
+/// Called only behind management authentication; the administrator sees the
+/// complete currently usable route, without inventing a user/key identity.
+pub(crate) fn for_admin_route(c:&Connection,route:&NameRoute,all:&[channels::ChannelRow])->Result<Value,ApiError>{
+    for_scope(c,None,route,all)
+}
+
+fn for_scope(c:&Connection,auth:Option<&AuthContext>,route:&NameRoute,all:&[channels::ChannelRow])->Result<Value,ApiError>{
     let mut rows=Vec::new();
     for channel in all.iter().filter(|channel|route.channels.contains(&channel.id)) {
-        if !gateway::permitted_candidate(c,auth,&route.name,channel.id.0)?{continue;}
+        if let Some(auth)=auth {if !gateway::permitted_candidate(c,auth,&route.name,channel.id.0)?{continue;}}
         for mapping in channel.models.iter().filter(|mapping|mapping.enabled&&tokengo_shared::same_model_name(&mapping.model,&route.name)) {
             rows.push(for_mapping(c,channel,mapping)?);
         }

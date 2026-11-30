@@ -1522,9 +1522,13 @@ async fn model_routes_list(
         rows
     };
     let detection_statuses = latest_model_type_statuses(&state.conn()).unwrap_or_default();
+    let parameters = {
+        let c=state.conn();
+        routes.iter().map(|r|crate::model_parameters::for_admin_route(&c,r,&channels)).collect::<Result<Vec<_>,_>>()?
+    };
     let rows = routes
-        .iter()
-        .map(|r| {
+        .iter().zip(parameters)
+        .map(|(r,parameters)| {
             let st = route_states.get(&r.name).cloned().unwrap_or_default();
             let detection_status = detection_statuses.get(&r.name).cloned()
                 .unwrap_or_else(|| if r.kind.is_set() { String::new() } else { "等待自动识别".into() });
@@ -1551,6 +1555,7 @@ async fn model_routes_list(
                 // 有启用的渠道勾了它并标了能看图（只对对话类有意义）
                 "can_see": r.can_see(),
                 "context_window": r.context_window,
+                "model_parameters": parameters,
                 "nominal_context_window": r.nominal_context_window,
                 "nominal_context_source": r.nominal_context_source,
                 "context_reason": r.context_reason,

@@ -82,3 +82,13 @@ async fn user_model_parameters_expose_explicit_generic_max_input_without_promoti
  let key=f.key(user,Some(vec![source]));let(_,public,_)=f.call("GET","/v1/models",Some(&key),None,None).await;let p=&row(&public["data"],"public-alias")["model_parameters"];
  assert_eq!(p["max_input_tokens"]["thinking_on"],50000);assert_eq!(p["max_input_tokens"]["thinking_off"],50000);assert!(p["output_limits"]["max_tokens"]["thinking_on"].is_null());assert_safe(p);
 }
+
+#[tokio::test]
+async fn administrator_model_list_exposes_the_same_parameters_without_opening_management_to_users(){
+ let f=Fixture::new();let source=f.channel("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1","public-alias","qwen4-max");let(user,cookie)=f.user().await;let key=f.key(user,Some(vec![source]));
+ let(s,admin,_)=f.call("GET","/api/model-routes",Some(&f.admin),None,None).await;assert_eq!(s,StatusCode::OK,"{admin}");
+ let route=admin["models"].as_array().unwrap().iter().find(|m|m["name"]=="public-alias").unwrap();assert_eq!(route["model_parameters"]["context_window"],1_000_000);assert_eq!(route["model_parameters"]["output_limits"]["max_tokens"]["thinking_on"],262144);
+ let(_,client,_)=f.call("GET","/v1/models",Some(&key),None,None).await;assert_eq!(route["model_parameters"],row(&client["data"],"public-alias")["model_parameters"]);
+ assert_eq!(f.call("GET","/api/model-routes",None,Some(&cookie),None).await.0,StatusCode::FORBIDDEN);
+ assert_eq!(f.call("GET","/api/model-routes",None,None,None).await.0,StatusCode::UNAUTHORIZED);
+}

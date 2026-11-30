@@ -128,6 +128,8 @@ pub struct NameRoute {
     #[serde(default)]
     pub nominal_context_window: Option<i64>,
     #[serde(default)]
+    pub model_parameters: serde_json::Value,
+    #[serde(default)]
     pub nominal_context_source: Option<String>,
     #[serde(default)]
     pub context_reason: String,
