@@ -38,7 +38,8 @@ pub(crate) fn parameter_lines(p: &Value) -> Vec<(String, String)> {
         }
     }
     let levels = p["reasoning"]["levels"].as_array().map(|v|v.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" / ")).filter(|v|!v.is_empty()).unwrap_or_else(||"未知".into());
-    lines.push(("推理档位（reasoning_effort）".into(), levels));
+    let level_label = p["reasoning"]["effort_wire"].as_str().filter(|v|!v.is_empty()).map(|field|format!("推理档位（{field}）")).unwrap_or_else(||"推理档位".into());
+    lines.push((level_label, levels));
     if let Some(default) = p["reasoning"]["default_effort"].as_str() {
         lines.push(("当前默认推理档位".into(), default.into()));
     }
@@ -104,12 +105,18 @@ mod tests {
     use serde_json::json;
     #[test]
     fn manual_configuration_distinguishes_modes_and_answer_only_caps() {
-        let lines=parameter_lines(&json!({"context_window":1000000,"max_input_tokens":{"thinking_on":983616,"thinking_off":991808},"output_limits":{"max_tokens":{"thinking_on":131072,"thinking_off":131072,"semantics":"answer_only"},"max_completion_tokens":{"thinking_on":131072,"thinking_off":131072,"semantics":"total_output"}},"reasoning":{"levels":["none","high"]},"evidence":{"source":"official_documentation"}}));
+        let lines=parameter_lines(&json!({"context_window":1000000,"max_input_tokens":{"thinking_on":983616,"thinking_off":991808},"output_limits":{"max_tokens":{"thinking_on":131072,"thinking_off":131072,"semantics":"answer_only"},"max_completion_tokens":{"thinking_on":131072,"thinking_off":131072,"semantics":"total_output"}},"reasoning":{"levels":["none","high"],"effort_wire":"reasoning_effort"},"evidence":{"source":"official_documentation"}}));
         assert!(lines.contains(&("上下文窗口".into(),"1000000 Token".into())));
         assert!(lines.contains(&("参数依据".into(),"官方文档标称".into())));
         assert!(lines.contains(&("开启思考 · max_tokens".into(),"131072 Token（仅回答）".into())));
         assert!(lines.contains(&("关闭思考 · 最大输入".into(),"991808 Token".into())));
         assert!(lines.contains(&("推理档位（reasoning_effort）".into(),"none / high".into())));
+    }
+    #[test]
+    fn reasoning_label_uses_the_actual_native_parameter_path() {
+        let lines=parameter_lines(&json!({"reasoning":{"levels":["high"],"effort_wire":"output_config.effort"}}));
+        assert!(lines.contains(&("推理档位（output_config.effort）".into(),"high".into())));
+        assert!(!format!("{lines:?}").contains("reasoning_effort"));
     }
     #[test]
     fn absent_or_invalid_metadata_is_not_inferred_from_model_name_or_usage_references() {
