@@ -73,6 +73,7 @@ fn metric_line(name: &str, metric: &Value) -> Option<(String, String)> {
 fn single_parameter_lines(p: &Value) -> Vec<(String, String)> {
     let mut lines = vec![("上下文窗口".into(), tokens(&p["context_window"]))];
     let kind = p["kind"].as_str().unwrap_or("unknown");
+    let generation = !matches!(kind, "embeddings" | "rerank" | "tools" | "audio" | "asr" | "tts" | "image" | "video");
     if kind != "unknown" && !kind.is_empty() {
         lines.push(("模型用途".into(), kind_label(kind).into()));
     }
@@ -84,11 +85,10 @@ fn single_parameter_lines(p: &Value) -> Vec<(String, String)> {
     if protocols.is_empty() {
         if let Some(protocol) = p["protocol"].as_str().filter(|s| !s.is_empty()) { protocols.push(protocol); }
     }
-    if !protocols.is_empty() {
+    if generation && !protocols.is_empty() {
         let labels = protocols.into_iter().map(|protocol| match protocol { "chat" => "Chat Completions", "responses" => "Responses", "messages" => "Messages", other => other }).collect::<Vec<_>>();
         lines.push(("来源协议".into(), labels.join(" / ")));
     }
-    let generation = !matches!(kind, "embeddings" | "rerank" | "tools" | "audio" | "asr" | "tts" | "image" | "video");
     let mode_output = generation && ["max_tokens", "max_completion_tokens"].iter().any(|field|
         ["thinking_on", "thinking_off"].iter().any(|mode| positive(&p["output_limits"][*field][*mode]).is_some()));
     let mut has_input = false;
@@ -132,7 +132,6 @@ fn single_parameter_lines(p: &Value) -> Vec<(String, String)> {
     }
     if positive(&p["source_limits"]["max_input_tokens"]).is_some() {
         lines.push(("目录输入/上下文声明".into(), tokens(&p["source_limits"]["max_input_tokens"])));
-        has_input = true;
     }
     if generation && positive(&p["source_limits"]["max_output_tokens"]).is_some() {
         lines.push(("目录输出声明（非原生参数上限）".into(), tokens(&p["source_limits"]["max_output_tokens"])));
@@ -306,7 +305,7 @@ mod tests {
     #[test]
     fn non_generation_kinds_show_applicable_metrics_without_text_output_or_reasoning_controls() {
         for kind in ["embeddings","rerank","tools","audio","asr","tts","image","video"] {
-            let lines = parameter_lines(&json!({"kind":kind,"context_window":8192,
+            let lines = parameter_lines(&json!({"kind":kind,"context_window":8192,"protocols":["chat"],
                 "metrics":{"embedding_dimensions":{"value":1024,"unit":"dimension"},"n_embd":{"value":2048,"unit":"dimension"}},
                 "usage_references":{"input_tokens":8192,"output_tokens":0},
                 "output_limits":{"max_tokens":{"thinking_on":128,"thinking_off":64}},
@@ -316,6 +315,8 @@ mod tests {
             assert!(lines.contains(&("模型用途".into(),kind_label(kind).into())));
             assert!(lines.contains(&("向量输出维度".into(),"1024 维".into())));
             assert!(lines.contains(&("目录输入/上下文声明".into(),"4096 Token".into())));
+            assert!(!lines.iter().any(|(label,_)|label=="来源协议"));
+            assert!(lines.contains(&("尚未声明".into(),"输入上限".into())));
             assert!(!format!("{lines:?}").contains("2048"),"n_embd does not establish API output dimensions");
             assert!(!lines.iter().any(|(label,_)|label.contains("思考")||label.contains("推理")||label.contains("原生输出")||label.contains("输出预留")||label.contains("目录输出声明")));
             assert!(lines.contains(&("输出用量参考（非上限）".into(),"0 Token".into())));

@@ -88,7 +88,8 @@ fn for_mapping(c:&Connection,channel:&channels::ChannelRow,mapping:&channels::Mo
     let mut result=unknown(false);
     result["context_window"]=json!(context);
     let catalog_kind=catalog.iter().filter_map(|entry|entry.kind.as_deref()).filter(|kind|matches!(*kind,"chat"|"embeddings"|"rerank"|"image"|"video"|"audio"|"asr"|"tts"|"tools")).next();
-    result["kind"]=json!(specification.as_ref().map(|spec|spec.kind.as_str()).filter(|kind|*kind!="unknown").or(catalog_kind).or(on.map(|_|"chat")));
+    let recorded_kind=db::kinds::get(c,&mapping.model)?.map(|entry|entry.kind.as_str().to_owned()).filter(|kind|!kind.is_empty()&&kind!="unknown");
+    result["kind"]=json!(specification.as_ref().map(|spec|spec.kind.as_str()).filter(|kind|*kind!="unknown").or(recorded_kind.as_deref()).or(catalog_kind).or(on.map(|_|"chat")));
     result["protocol"]=json!(match protocol{Protocol::Chat=>"chat",Protocol::Responses=>"responses",Protocol::Messages=>"messages"});
     if let Some(spec)=&specification {
         result["usage_references"]=json!({"input_tokens":spec.input_usage_reference,"output_tokens":spec.output_usage_reference});
@@ -199,6 +200,13 @@ mod generic_projection_tests {
     use super::*;
     use sha2::{Digest,Sha256};
     use tokengo_shared::ChannelId;
+
+    #[test]
+    fn recorded_task_kind_applies_without_a_matching_model_specification(){
+        let(c,id)=fixture("https://relay.invalid/v1","unregistered-target");
+        db::kinds::set(&c,"public-alias",tokengo_shared::ModelKind::Embeddings).unwrap();
+        assert_eq!(projected(&c,id)["kind"],"embeddings");
+    }
 
     fn fixture(url:&str,upstream:&str)->(Connection,i64){
         let c=db::open_in_memory().unwrap();
