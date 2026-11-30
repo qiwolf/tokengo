@@ -24,6 +24,14 @@ pub(crate) fn documented_qwen_chat(ctx: &Context<'_>) -> bool {
     !ctx.is_oauth && ctx.protocol == Protocol::Chat && provider(ctx) == "dashscope"
         && matches!(ctx.model, "qwen3.8-max" | "qwen3.8-max-0902" | "qwen3.8-flash" | "qwen4-max")
 }
+fn observed_token_plan_controls(ctx: &Context<'_>) -> bool {
+    if !documented_qwen_chat(ctx) || !matches!(ctx.model,"qwen3.8-flash"|"qwen3.8-max"|"qwen4-max") { return false; }
+    let Ok(url)=url::Url::parse(ctx.base_url) else { return false; };
+    url.scheme()=="https" && url.host_str()==Some("token-plan.maas.qianwenaiapi.com")
+        && url.path().trim_end_matches('/')=="/compatible-mode/v1"
+        && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+        && url.query().is_none() && url.fragment().is_none()
+}
 pub(crate) fn documented_qwen_limits(ctx: &Context<'_>, body: &Value) -> Option<DocumentedQwenLimits> {
     if !documented_qwen_chat(ctx) { return None; }
     // Read only controls: do not clone a possibly large multimodal request.
@@ -487,6 +495,13 @@ fn validate_minimax(ctx: &Context<'_>, body: &Value) -> Result<(), String> {
     Ok(())
 }
 fn validate_dashscope(ctx: &Context<'_>, body: &Value) -> Result<(), String> {
+    // Observed on the Token Plan endpoint for these exact models, 2026-11-30.
+    // Its product validator is stricter than the generic DashScope schema.
+    // Preserve explicit intent by rejecting the conflict, never deleting a field.
+    if observed_token_plan_controls(ctx) && body.get("enable_thinking")==Some(&json!(false))
+        && effort(ctx,body).is_some_and(|value|value!="none") {
+        return Err(invalid("reasoning_effort","Token Plan requires omitted or none reasoning_effort when enable_thinking=false; omit the off toggle to request active reasoning"));
+    }
     // CN-QW-03: Qwen required is not guaranteed even with thinking disabled.
     if ctx.protocol == Protocol::Chat {
         boolean(body, "/parallel_tool_calls")?;
@@ -780,7 +795,7 @@ pub fn describe(ctx: &Context<'_>) -> Value {
         "vllm" => "Server version, generation_config, chat template and parsers determine capabilities/defaults. Preserve native extensions/cache_salt; cache salt is not authorization identity. Profile must be explicit for self-hosted deployments.",
         _ => "No Chinese-provider or local-engine contract selected; native fields are retained for the source to decide.",
     };
-    json!({"provider":p,"model":ctx.model,"known_model":specific,"documented_limits":documented_qwen_limits(ctx,&json!({})),"limits_evidence":"official_contract_defaults_not_live_capacity_verification","limits_observed_date":documented_qwen_chat(ctx).then_some("2026-11-30"),"runtime_profile":runtime_profile,"model_capabilities":if runtime_profile{"runtime_metadata_required"}else if specific{"documented_exact_model"}else{"unknown"},"evidence":"official_documentation","observed_date":if p=="dashscope" && ctx.model=="qwen4-max" && ctx.protocol==Protocol::Chat{"2026-11-30"}else{"2026-10-25"},"native_unknown_fields":"preserved","automatic_drop_params":false,"budget_scope_confidence":if runtime_profile{"runtime_model_unknown"}else if p=="dashscope"||p=="siliconflow"{"documented_provider_contract_model_dependent"}else if specific{"documented_exact_model_or_runtime_profile"}else{"unknown_legacy_default"},"notes":notes,"references":urls,"live_inference_verified":false})
+    json!({"provider":p,"model":ctx.model,"known_model":specific,"documented_limits":documented_qwen_limits(ctx,&json!({})),"limits_evidence":"official_contract_defaults_not_live_capacity_verification","limits_observed_date":documented_qwen_chat(ctx).then_some("2026-11-30"),"source_observed_constraints":if observed_token_plan_controls(ctx){json!({"evidence":"live_source_rejection","observed_date":"2026-11-30","rule":"enable_thinking=false requires omitted or none reasoning_effort","scope":"exact Token Plan endpoint and listed model; not a generic DashScope restriction"})}else{Value::Null},"runtime_profile":runtime_profile,"model_capabilities":if runtime_profile{"runtime_metadata_required"}else if specific{"documented_exact_model"}else{"unknown"},"evidence":"official_documentation","observed_date":if p=="dashscope" && ctx.model=="qwen4-max" && ctx.protocol==Protocol::Chat{"2026-11-30"}else{"2026-10-25"},"native_unknown_fields":"preserved","automatic_drop_params":false,"budget_scope_confidence":if runtime_profile{"runtime_model_unknown"}else if p=="dashscope"||p=="siliconflow"{"documented_provider_contract_model_dependent"}else if specific{"documented_exact_model_or_runtime_profile"}else{"unknown_legacy_default"},"notes":notes,"references":urls,"live_inference_verified":false})
 }
 
 #[cfg(test)]
@@ -862,6 +877,21 @@ mod tests {
                 assert_eq!(output_semantics(&c,&json!({"max_tokens":128,"reasoning_effort":"high","enable_thinking":false})),OutputSemantics::AnswerOnly{reasoning_budget:Some(262144)});
             }
         }
+    }
+
+    #[test]
+    fn qwen_token_plan_conflicting_controls_follow_observed_product_contract_only() {
+        for model in ["qwen3.8-flash", "qwen3.8-max", "qwen4-max"] {
+            let c=Context{base_url:"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",model,protocol:Protocol::Chat,api_version:None,is_oauth:false,profile_override:None};
+            assert!(validate(&c,&json!({"reasoning_effort":"high","enable_thinking":false,"max_tokens":32})).is_err(),"{model}");
+            for body in [json!({"enable_thinking":false}),json!({"reasoning_effort":"none","enable_thinking":false}),json!({"reasoning_effort":"high"})] {
+                assert!(validate(&c,&body).is_ok(),"{model} {body}");
+            }
+            let legacy=Context{base_url:"https://dashscope.aliyuncs.com/compatible-mode/v1",..c};
+            assert!(validate(&legacy,&json!({"reasoning_effort":"high","enable_thinking":false,"max_tokens":32})).is_ok(),"do not widen one product's observed restriction to legacy DashScope");
+        }
+        let unrelated=ctx("dashscope","qwen4-max",Protocol::Chat);
+        assert!(validate(&unrelated,&json!({"reasoning_effort":"high","enable_thinking":false})).is_ok());
     }
 
     #[test]

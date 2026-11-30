@@ -15,7 +15,7 @@
 
 执行预留顺序为显式协议/OAuth配置、当前来源有效声明、精确官方合同文档兜底。输入兜底尊重已确认更小窗口。文档输出范围按n聚合；配置和来源声明原有聚合语义不变。Qwen3.8 answer-only在未知思考预算时保守预留最多393216（131072+262144）；它不是任何原生参数可以填写的cap。显式思考预算和inclusive cap继续按各自语义计算。价格参考字段不冒充来源能力或统一总输出硬限。
 
-原生effort优先于enable_thinking，显式原生开关优先于保存的默认档位。准入先投影到来源原生协议；Chat中的其他协议扩展字段不能制造关闭能力。原生图片与支持的文本转换保持，原有图像跨协议转换不支持边界未扩大。不注入新的thinking预算或强行缩小客户端显式cap，既有缺省输出策略保持。
+通用合同中原生effort优先于enable_thinking，显式原生开关优先于保存的默认档位。准入先投影到来源原生协议；Chat中的其他协议扩展字段不能制造关闭能力。原生图片与支持的文本转换保持，原有图像跨协议转换不支持边界未扩大。不注入新的thinking预算或强行缩小客户端显式cap，既有缺省输出策略保持。
 
 ## 验证
 
@@ -31,3 +31,7 @@ build-test独立目录/srv/build/tokengo-qwen-limits-20261130，逐轮同步Mac�
 - https://docs.qwencloud.com/changelog/api-compatibility-upgrade-notice
 
 Token Plan账号权益、协议、区域和真实极限仍独立；小请求成功不能代替1M输入或131k/262k输出极限验收。
+
+## Token Plan 实际来源约束
+
+来源68实际返回：在精确Token Plan端点，qwen3.8-flash、qwen3.8-max、qwen4-max的enable_thinking=false与非none reasoning_effort冲突，上游拒绝。网关为这三个已实测型号提前拒绝并展示独立live_source_rejection证据；不删除用户字段，不扩展到旧DashScope、按量端点或未实测快照型号。合法高推理请求省略关闭开关。最初实测失败及复核记录保留于09/09a证据，最终部署复验另存09b。
