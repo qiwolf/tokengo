@@ -1,10 +1,10 @@
 # TokenGo User Guide
 
-See the [qiwolf.32 scope](releases/v0.34.0-qiwolf.32.md): versioned token/unit/request price editing and lifecycle controls, editable source-catalog limits, observation-only costs, and current-configuration source selection. Publication and independent acceptance of all nine public assets passed.
+This guide covers the current source preparing **v0.34.0-qiwolf.36 (publication pending)**. The last verified public release is [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35). Existing runtime patches and targeted acceptance records do not establish the new release's CI or artifact acceptance. Follow the [.36 notes](releases/v0.34.0-qiwolf.36.md) and [acceptance status](acceptance-status.md) for actual publication receipts.
 
-[Project home](../README.en.md) · [中文指南](guide.zh-CN.md) · [Release notes](releases/v0.34.0-qiwolf.32.md) · [Release acceptance status](acceptance/2026-11-14-qiwolf32-release/README.md)
+[Project home](../README.en.md) · [中文指南](guide.zh-CN.md) · [Model parameters and API](model-parameters.md) · [.35 historical receipt](acceptance/2026-11-20-qiwolf35-release/README.md)
 
-This guide covers the published **[v0.34.0-qiwolf.32](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.32)**, Cargo **0.34.0**, database **schema47**. Exact main CI and independent acceptance of all nine public assets passed; see the [publication receipt](acceptance/2026-11-14-qiwolf32-release/README.md), [acceptance status](acceptance-status.md), and [schema45-to-47 upgrade and rollback procedure](deployment.md#schema47升级与回退). Tagged and bundled documents retain their preparation snapshot; main and the Release page contain the final receipt without moving the tag. Public QA did not deploy to production, call real models or rerun browser interactions; Compose was checked with config only, and the earlier 168 browser checks remain separate. Historical receipts retain their original scope. The migration preserves old numeric values as USD, defaults new accounting to CNY, and requires a consistent database/key/outbox backup before upgrading.
+Cargo remains **0.34.0**; the current implementation uses **schema51**. Read [deployment](deployment.md) and [container deployment](container-deployment.md) for the matching package and backup procedure. Historical [.32 notes](releases/v0.34.0-qiwolf.32.md) and its receipts keep their original schema47 and validation scope; do not reuse those counts as validation for `.36`.
 
 TokenGo brings API providers, supported subscription accounts and local models into one self-hosted gateway. The Rust/Axum server uses SQLite, with a Leptos/WebAssembly console. Native and container deployments need no Node.js runtime or separate database service. Current public packages target Linux AMD64; “lightweight” describes this architecture, without a fixed memory, latency or throughput claim.
 
@@ -53,6 +53,18 @@ The **client protocol** is how an application calls TokenGo: Chat `/v1/chat/comp
 `parameter_profile` can explicitly select a compatible endpoint contract; it does not grant authentication, entitlement or inference acceptance. Built-in recognition and adaptation rules ship in source and artifacts without a private database patch; instance configuration saved in the console remains in that instance's database. Fresh installations still need their own credentials and verified bounds. See [parameter contracts and provider inventory](references/provider-parameter-contracts.md) and [reasoning-off compatibility](reasoning-compatibility.md).
 
 Native signatures, encrypted reasoning and opaque history retain source ownership and cannot be moved freely between accounts or protocols. Responses requires complete input replay. Native Gemini `generateContent`, standalone audio/video/file APIs and arbitrary subscription conversion remain outside scope. See [protocol details](protocols.md).
+
+## Model Parameters Before Calling
+
+Open **Model Parameters** at the top of the ordinary user portal; its authorized model section stays ahead of usage history and pagination. Administrators use the same ⓘ component in Models. Hover/focus on desktop or click on mobile; click pins/closes, `Esc` dismisses, and text can be selected. Viewing parameters does not send inference requests.
+
+Gateway keys can read `GET /v1/models` → `data[].model_parameters`; the portal uses session-filtered `model_metadata` from `/api/account/keys`. A narrower key can see fewer sources and different aggregate facts. Known native protocol caps, normalized catalog declarations, local reservation bounds and usage references have distinct fields. Missing or conflicting evidence remains unknown; non-text tasks do not inherit thinking or text-output controls. Dynamic virtual entries cannot advertise a fixed model capacity. Third-party clients may ignore the extension, so manual configuration may still be needed. [Field definitions and environment-based examples](model-parameters.md).
+
+### Official Qwen and native vision
+
+New or existing sources at `https://maas.qianwenaiapi.com/compatible-mode/v1` or `https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1` automatically select the exact known Chat contracts unless explicitly overridden. Qwen3.8 Max/Flash and Qwen4 Max have different effort levels and output semantics. Documentary fallback never substitutes for account entitlement, invalid/stale declarations or real maximum-capacity tests. Media/transcription APIs are not inferred from catalog names. [Automatic matching](maintenance/qwen-auto-parameters-20261130/README.md) · [Context/output controls](maintenance/qwen-context-output-20261130/README.md).
+
+Vision is a separate per-mapping setting. Checks follow the source's actual native protocol; a manual disable is retained. Reasoning configuration does not replace the vision toggle. Native image success does not imply arbitrary cross-protocol image conversion. Use the [protocol matrix](protocol-routing-matrix.md) and [verification checklist](provider-verification-checklist.md) for actual coverage.
 
 ## Network and Proxies
 
@@ -137,10 +149,10 @@ Relative paths resolve against the working directory. Routing, retention and tim
 
 ## Client Examples
 
-Replace the example key and model names with your own. Do not paste an upstream provider key into the gateway key slot.
+Set `TOKENGO_API_KEY` through your protected environment and replace the example model names. Do not use an upstream provider key as the gateway key. These examples contain no key value.
 
 ```sh
-export TOKENGO_API_KEY='YOUR_GATEWAY_KEY'
+: "${TOKENGO_API_KEY:?Set the gateway key in your protected environment first}"
 curl http://127.0.0.1:3160/v1/models \
   -H "Authorization: Bearer $TOKENGO_API_KEY"
 

@@ -1,5 +1,7 @@
 # TokenGo
 
+**准备发行：v0.34.0-qiwolf.36（待发布）** — 汇总原生协议视觉检查、用户/Key 模型参数、千问官方新渠道自动匹配、上下文与输出控制，以及普通用户首屏 ⓘ 参数面板。[版本说明](docs/releases/v0.34.0-qiwolf.36.md) · [模型参数说明](docs/model-parameters.md) · [发行与验收](docs/acceptance-status.md)。
+
 2026-11-30 模型参数首屏入口与连续明细修正 [Details](docs/maintenance/user-model-parameters-visibility-20261130/README.md).
 
 2026-11-30 用户模型参数面板与客户端 API：[实现与验收](docs/maintenance/user-model-parameters-20261130/README.md)。
@@ -8,9 +10,9 @@
 
 2026-11-30 已上线千问官方新入口参数自动匹配修复：[实现与验证范围](docs/maintenance/qwen-auto-parameters-20261130/README.md)。现网运行补丁，既有正式标签及附件不变。
 
-**当前正式版：[v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)** — 用量模型列表自适应折叠与管理员 API Key 模型候选筛选。[版本说明](docs/releases/v0.34.0-qiwolf.35.md) · [发行收据](docs/acceptance/2026-11-20-qiwolf35-release/README.md)。
+**最近已核实正式版：[v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)** — 用量模型列表自适应折叠与管理员 API Key 模型候选筛选。[版本说明](docs/releases/v0.34.0-qiwolf.35.md) · [发行收据](docs/acceptance/2026-11-20-qiwolf35-release/README.md)。
 
-**Current stable release: [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35).** Responsive usage model previews and admin API Key model choices scoped to saved user grants. [Release notes](docs/releases/v0.34.0-qiwolf.35.md) · [Release receipt](docs/acceptance/2026-11-20-qiwolf35-release/README.md).
+**Last verified stable release: [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35).** Responsive usage model previews and admin API Key model choices scoped to saved user grants. [Release notes](docs/releases/v0.34.0-qiwolf.35.md) · [Release receipt](docs/acceptance/2026-11-20-qiwolf35-release/README.md).
 
 2026-11-18 main 更新：模型规格、同上游映射弹窗与 Responses 配置已在 237 实测。[版本说明](docs/releases/main-2026-11-18.md) · [生产验收](docs/acceptance/2026-11-18-model-specifications-deploy237/README.md)。
 
@@ -18,9 +20,9 @@
 
 2026-11-14 后续修复：普通用户左侧新增 **API Key** 独立入口，“我的空间”顶部可直达；已完成桌面/手机验证并更新线上，见[修复记录](docs/maintenance/personal-key-entry-20261114/README.md)。
 
-**上一正式版：[v0.34.0-qiwolf.33](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.33)** — 普通用户 API Key 独立入口、用量失败隔离与离页任务取消，程序内版本号同步更新。见[版本说明](docs/releases/v0.34.0-qiwolf.33.md)及[发行收据](docs/acceptance/2026-11-14-qiwolf33-release/README.md)。
+**历史正式版：[v0.34.0-qiwolf.33](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.33)** — 普通用户 API Key 独立入口、用量失败隔离与离页任务取消，程序内版本号同步更新。见[版本说明](docs/releases/v0.34.0-qiwolf.33.md)及[发行收据](docs/acceptance/2026-11-14-qiwolf33-release/README.md)。
 
-**Previous stable release: [v0.34.0-qiwolf.33](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.33).** Direct personal API Key navigation and cancellation of page-owned requests. [Release notes](docs/releases/v0.34.0-qiwolf.33.md) · [Receipt](docs/acceptance/2026-11-14-qiwolf33-release/README.md).
+**Historical stable release: [v0.34.0-qiwolf.33](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.33).** Direct personal API Key navigation and cancellation of page-owned requests. [Release notes](docs/releases/v0.34.0-qiwolf.33.md) · [Receipt](docs/acceptance/2026-11-14-qiwolf33-release/README.md).
 
 .33发行源码 `390c9ad52e17e95015062b06bf990b02d48421fb`，2026-11-14 12:47:08 UTC公开。精确 main CI与九项附件、828份包内文档、原生/容器及公开WASM浏览器76项验收通过，详见发行收据。
 
@@ -46,13 +48,13 @@ TokenGo is a self-hosted large language model (LLM) gateway for individuals and 
 
 [中文使用指南](docs/guide.zh-CN.md) · [English guide](docs/guide.en.md) · [English first](README.en.md) · [Releases](https://github.com/qiwolf/tokengo/releases) · [MIT](LICENSE)
 
-上一正式版：**[v0.34.0-qiwolf.31](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.31)** · [版本说明](docs/releases/v0.34.0-qiwolf.31.md) · [本版发行收据](docs/acceptance/2026-11-07-qiwolf31-release/README.md)（已正式发行，公开资产独立验收通过）。
+历史正式版：**[v0.34.0-qiwolf.31](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.31)** · [版本说明](docs/releases/v0.34.0-qiwolf.31.md) · [.31 历史发行收据](docs/acceptance/2026-11-07-qiwolf31-release/README.md)（已正式发行，公开资产独立验收通过）。
 
-本版修复繁忙本地节点转后备来源后，后备失败又回头排本地的分支。已部署配套补丁验证本地优先、忙时转云端；schema45与权限、账务口径保持。精确CI及9公开资产独立验收通过，正式包已完成生产切换和实际来源读回。发行包不会自动改现有路由、节点参数或调用方超时。上一已核实正式版为 [v0.34.0-qiwolf.30](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.30)，见[历史收据](docs/acceptance/2026-11-07-qiwolf30-release/README.md)。
+.31 修复繁忙本地节点转后备来源后，后备失败又回头排本地的分支。已部署配套补丁验证本地优先、忙时转云端；schema45与权限、账务口径保持。精确CI及9公开资产独立验收通过，正式包已完成生产切换和实际来源读回。发行包不会自动改现有路由、节点参数或调用方超时。该历史版本的上一已核实正式版为 [v0.34.0-qiwolf.30](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.30)，见[历史收据](docs/acceptance/2026-11-07-qiwolf30-release/README.md)。
 
-Previous stable release: **[v0.34.0-qiwolf.31](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.31)** · [Release notes](docs/releases/v0.34.0-qiwolf.31.md) · [Release receipt](docs/acceptance/2026-11-07-qiwolf31-release/README.md) (published; independent public-asset acceptance passed).
+Historical stable release: **[v0.34.0-qiwolf.31](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.31)** · [Release notes](docs/releases/v0.34.0-qiwolf.31.md) · [Release receipt](docs/acceptance/2026-11-07-qiwolf31-release/README.md) (published; independent public-asset acceptance passed).
 
-This version stops a request from rejoining busy local queues after a later fallback has already been attempted and failed. A deployed companion patch verified local priority and busy-source spillover. Schema45, permissions and accounting rules are unchanged. Exact CI and independent acceptance of nine public assets passed; the verified official package is deployed and its live routing has been checked. Installing a release does not automatically change existing routes, node parameters or caller timeouts. The previous verified stable release is [v0.34.0-qiwolf.30](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.30); see its [historical receipt](docs/acceptance/2026-11-07-qiwolf30-release/README.md).
+Historical .31 stopped a request from rejoining busy local queues after a later fallback has already been attempted and failed. A deployed companion patch verified local priority and busy-source spillover. Schema45, permissions and accounting rules are unchanged. Exact CI and independent acceptance of nine public assets passed; the verified official package is deployed and its live routing has been checked. Installing a release does not automatically change existing routes, node parameters or caller timeouts. The preceding verified release for historical .31 was [v0.34.0-qiwolf.30](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.30); see its [historical receipt](docs/acceptance/2026-11-07-qiwolf30-release/README.md).
 
 [Model compatibility verification checklist · 模型兼容核实清单](docs/provider-verification-checklist.md)
 
@@ -75,6 +77,12 @@ https://github.com/user-attachments/assets/6a26c4d3-f4c5-4523-bc90-8cffe3a7c73f
 | 统一路由 · Unified routing | 上游 Key 池、私有/共享虚拟模型、有序回退与时段策略；本地向量和重排可配置等权轮询。 | Upstream credential pools, private/shared virtual models, ordered fallback and schedules; optional round-robin for local embedding/rerank sources. |
 | 权限与账务 · Access and accounting | 用户自助 Key、逐层授权与限流、请求进度及逐次尝试账本；未知用量或费用不冒充零。 | Self-service keys, intersecting permissions and rate limits, request progress and per-attempt ledgers. Unknown usage and cost remain explicit. |
 
+## 模型参数、千问与视觉
+
+普通用户首屏可先打开“模型参数”，再按需查看用量；悬浮/聚焦或点击 ⓘ 可读取已确认的限制、原生字段、推理档位和用途指标。`GET /v1/models` 在 `data[].model_parameters` 提供同一套按权限过滤的参数；第三方客户端可能忽略扩展字段。目录声明、本地预留和价格参考分别标注，来源差异与缺失不会被较大已知值覆盖。[字段说明与示例](docs/model-parameters.md)。
+
+千问官方新平台及 Token Plan 的 Chat 地址对现有和以后新增来源自动匹配，按精确型号区分 Qwen3.8/Qwen4 的档位、预算和输出语义。未知中转与未来型号不按名称套用。视觉开关独立于推理设置，检查走来源原生协议并尊重人工关闭；目录参数和一次小请求成功都不能证明极限容量或任意图片协议转换。
+
 ## 从部署到调用 · From deployment to your first request
 
 1. **部署 / Deploy** — 从 [Releases](https://github.com/qiwolf/tokengo/releases) 获取原生包或容器文件，按[原生部署](docs/deployment.md)或[容器部署](docs/container-deployment.md)启动并完成管理员初始化。Install a matching native package or container and initialize the administrator.
@@ -89,8 +97,8 @@ OpenAI 兼容客户端通常填写 `http://127.0.0.1:3160/v1`；远程部署请�
 For OpenAI-compatible clients, the local base URL is `http://127.0.0.1:3160/v1`. Use your own HTTPS address for a remote deployment.
 
 ```sh
-# Replace both placeholders with your configured gateway key and model name.
-export TOKENGO_API_KEY='YOUR_GATEWAY_KEY'
+# Set TOKENGO_API_KEY securely in the environment; replace the example model name.
+: "${TOKENGO_API_KEY:?Set the gateway key in your protected environment first}"
 curl http://127.0.0.1:3160/v1/chat/completions \
   -H "Authorization: Bearer $TOKENGO_API_KEY" \
   -H 'Content-Type: application/json' \
@@ -124,6 +132,7 @@ Native signatures and opaque state retain source ownership; committed streams ar
 | 完整使用、配置与示例 / Full usage, configuration and examples | [中文指南](docs/guide.zh-CN.md) · [English guide](docs/guide.en.md) |
 | 部署、升级与备份 / Deployment, upgrades and backups | [Deployment](docs/deployment.md) · [Containers](docs/container-deployment.md) · [来源 IP / Client IP](docs/reverse-proxy-client-ip.md) |
 | 渠道、凭据与 OAuth / Channels, credentials and OAuth | [接入流程 / Provider setup](docs/provider-channels.md) · [Key pools](docs/provider-key-pools.md) · [OAuth](docs/oauth-providers.md) |
+| 模型参数与客户端 / User-facing model parameters | [字段、来源差异与API / Fields, source differences and API](docs/model-parameters.md) |
 | 参数、推理关闭与网络 / Parameters, reasoning off and networking | [参数合同 / Parameter matching](docs/references/provider-parameter-contracts.md) · [Reasoning off](docs/reasoning-compatibility.md) · [代理 / Proxies](docs/outbound-proxy.md) |
 | 用户、自助密钥与权限 / Users, self-service keys and access | [Accounts](docs/account-login.md) · [Identity and metering](docs/identity-metering.md) |
 | 协议、客户端与路由 / Protocols, clients and routing | [Protocols](docs/protocols.md) · [Protocol matrix](docs/protocol-routing-matrix.md) · [Routing](docs/logical-routing.md) · [Shared models](docs/shared-virtual-models.md) |

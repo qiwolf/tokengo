@@ -1,10 +1,10 @@
 # TokenGo 中文使用指南
 
-当前行为与新版范围见 [qiwolf.32 说明](releases/v0.34.0-qiwolf.32.md)：三类价格可版本化修改/启停/归档，来源目录界限可自动预填并由管理员调整，本地金额门槛与会话锁源已取消；公开发行与九项公开资产独立验收通过。
+本文对应准备发行 **v0.34.0-qiwolf.36（待发布）** 的当前源码。最近已核实正式版为 [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)。已部署运行补丁与专项验收不代表新版 CI、公开制品或正式发行已完成；实际收据见 [.36 版本说明](releases/v0.34.0-qiwolf.36.md)与[验收状态](acceptance-status.md)。
 
-[项目首页](../README.md) · [English guide](guide.en.md) · [版本说明](releases/v0.34.0-qiwolf.32.md) · [发行与验收](acceptance-status.md)
+[项目首页](../README.md) · [English guide](guide.en.md) · [模型参数与API](model-parameters.md) · [.35 历史收据](acceptance/2026-11-20-qiwolf35-release/README.md)
 
-本文面向已正式发行的 **[v0.34.0-qiwolf.32](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.32)**：Cargo **0.34.0**、数据库 **schema47**。精确 main CI 与本版九项公开资产独立验收通过，见[发行收据](acceptance/2026-11-14-qiwolf32-release/README.md)和[验收状态](acceptance-status.md)。标签与包内文档保留准备快照，最终状态后补于 main 和 Release 正文，不移动标签。公开 QA 未部署生产、调用真实模型或重做浏览器交互，Compose 仅 config；此前浏览器 168 项检查单列。历史版本与收据保留原事实。schema45→47 升级与整组回退见[部署说明](deployment.md#schema47升级与回退)。
+Cargo 仍为 **0.34.0**，当前实现使用 **schema51**。安装、备份及升级应按对应产物的[原生部署](deployment.md)或[容器部署](container-deployment.md)执行。历史 [.32 说明](releases/v0.34.0-qiwolf.32.md)及收据保留原 schema47 与验证范围，其测试数量不作为 `.36` 的新验收。
 
 TokenGo 将 API 服务、可接入的订阅账号与本地模型放进同一个自托管网关。Rust/Axum 服务端使用 SQLite，Leptos/WebAssembly 控制台无需 Node.js 运行时。可使用原生包或容器部署；当前公开产物为 Linux AMD64。“轻量”指部署结构，不代表固定内存、延迟或吞吐保证。
 
@@ -51,6 +51,18 @@ Kimi、MiniMax 中国/Global、Copilot 的有出处公开客户端标识随镜�
 兼容地址可显式配置 `parameter_profile`，但选择 profile 不授予认证、订阅或实测能力。内置识别与适配规则随源码和产物分发，不依赖私有数据库补丁；控制台保存的实例配置留在自己的数据库。新安装仍需自己的凭据和真实模型边界。详见[参数合同与供应方清单](references/provider-parameter-contracts.md)、[推理关闭](reasoning-compatibility.md)。
 
 原生签名、加密推理和不透明历史有来源归属要求，不能跨账号或协议随意搬运。Responses 要求完整历史重放。Gemini 原生 `generateContent`、独立音视频/文件 API 和所有品牌订阅兼容不在当前范围。
+
+## 调用前查看模型参数
+
+普通用户可从“我的空间”首屏的“模型参数”按钮和授权模型折叠区进入，不必先翻过用量看板与账本。管理员“模型”页使用同一 ⓘ 参数组件。桌面可悬浮或聚焦，手机点击展开，点击可固定/关闭，`Esc` 关闭；参数文字可选取。查看参数不会发起模型推理。
+
+网关 Key 请求 `GET /v1/models`，从 `data[].model_parameters` 读取参数；普通用户会话从 `/api/account/keys` 的 `model_metadata` 获取授权投影。某把 Key 授权更窄时，可能看见更少来源及不同汇总。原生字段上限、目录规范化声明、本地预留和用量参考分开标注；来源缺失或不一致保持未知。非文本用途不套用思考/文本输出，动态虚拟入口不提供固定模型容量。第三方客户端可能忽略扩展字段，仍需手工填写。[字段说明与无密钥示例](model-parameters.md)。
+
+### 千问官方接入与原生视觉
+
+已存在或以后新建的 `https://maas.qianwenaiapi.com/compatible-mode/v1`、`https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1` 来源，无显式覆盖时会自动匹配已收录精确 Chat 型号。Qwen3.8 Max/Flash 与 Qwen4 Max 的档位和输出计数不同；文档兜底不代表账号权益、过期/冲突声明已修复或最大容量已压测，媒体/语音专用接口也不按型号名推导。[自动匹配](maintenance/qwen-auto-parameters-20261130/README.md) · [上下文与输出控制](maintenance/qwen-context-output-20261130/README.md)。
+
+视觉是每个模型映射的独立开关。检查使用来源真实原生协议，人工关闭状态保留；推理设置不替代视觉开关，原生识图成功也不开放任意图片跨协议转换。实际支持范围见[协议矩阵](protocol-routing-matrix.md)和[模型兼容清单](provider-verification-checklist.md)。
 
 ## 网络与代理
 
@@ -120,7 +132,7 @@ TOKENGO_LOG_DIR=./logs \
 4. 普通用户创建自己的 Key；客户端通常填写 `http://127.0.0.1:3160/v1`，使用网关 Key 和当前目录中允许的对外模型名。Messages 客户端按其约定使用网关根地址与 `/v1/messages`，不要重复拼接 `/v1`。
 
 ```sh
-export TOKENGO_API_KEY='YOUR_GATEWAY_KEY'
+: "${TOKENGO_API_KEY:?Set the gateway key in your protected environment first}"
 curl http://127.0.0.1:3160/v1/models \
   -H "Authorization: Bearer $TOKENGO_API_KEY"
 curl -N http://127.0.0.1:3160/v1/chat/completions \
