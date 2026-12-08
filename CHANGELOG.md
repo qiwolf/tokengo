@@ -1,6 +1,8 @@
 # 更新日志 / Changelog
 
-## v0.34.0-qiwolf.38
+## v0.34.0-qiwolf.38 — 已正式发行
+
+北京时间 2026-12-09 01:06:00 正式发行。源码 `1c54810880cb`。主分支 CI、发行 CI 和九项公开附件核验通过。[发行收据](docs/acceptance/2026-12-09-qiwolf38-release/README.md)。
 
 - 新增 `POST /v1/images/generations`。通过千问 Token Plan 的 `qwen-image-3.0-pro` 生成单张 1024×1024 图片，返回图片 URL。
 - 渠道配置每张单价后，按供应方报告的 1K 输出数量结算。`GET /api/pricing/options` 返回对应的自动结算范围。

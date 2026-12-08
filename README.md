@@ -1,8 +1,8 @@
 # TokenGo
 
-**准备发行：v0.34.0-qiwolf.38**。新增千问 Token Plan 单张 1K 文生图、按张结算及计价 API 的自动结算范围。[版本说明](docs/releases/v0.34.0-qiwolf.38.md) · [发行与验收](docs/acceptance-status.md)。
+**当前正式版 [v0.34.0-qiwolf.38](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.38)**。千问单张 1K 文生图、按张结算和计价范围。[版本说明](docs/releases/v0.34.0-qiwolf.38.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf38-release/README.md)。
 
-**当前正式版：[v0.34.0-qiwolf.36](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.36)** — 原生视觉、千问自动匹配与公共模型参数。[版本说明](docs/releases/v0.34.0-qiwolf.36.md) · [发行收据](docs/acceptance/2026-12-01-qiwolf36-release/README.md)。
+**上一正式版：[v0.34.0-qiwolf.36](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.36)** — 原生视觉、千问自动匹配与公共模型参数。[版本说明](docs/releases/v0.34.0-qiwolf.36.md) · [发行收据](docs/acceptance/2026-12-01-qiwolf36-release/README.md)。
 
 2026-11-30 模型参数首屏入口与连续明细修正 [Details](docs/maintenance/user-model-parameters-visibility-20261130/README.md).
 
@@ -12,9 +12,7 @@
 
 2026-11-30 已上线千问官方新入口参数自动匹配修复：[实现与验证范围](docs/maintenance/qwen-auto-parameters-20261130/README.md)。现网运行补丁，既有正式标签及附件不变。
 
-**上一正式版：[v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35)** — 用量模型列表自适应折叠与管理员 API Key 模型候选筛选。[版本说明](docs/releases/v0.34.0-qiwolf.35.md) · [发行收据](docs/acceptance/2026-11-20-qiwolf35-release/README.md)。
 
-**Previous stable release: [v0.34.0-qiwolf.35](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.35).** Responsive usage model previews and admin API Key model choices scoped to saved user grants. [Release notes](docs/releases/v0.34.0-qiwolf.35.md) · [Release receipt](docs/acceptance/2026-11-20-qiwolf35-release/README.md).
 
 2026-11-18 main 更新：模型规格、同上游映射弹窗与 Responses 配置已在 237 实测。[版本说明](docs/releases/main-2026-11-18.md) · [生产验收](docs/acceptance/2026-11-18-model-specifications-deploy237/README.md)。
 
