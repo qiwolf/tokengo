@@ -1,6 +1,6 @@
 # TokenGo
 
-**Release candidate: v0.34.0-qiwolf.37.** Generate a single 1024×1024 image through Qwen Token Plan and settle measured usage per image. The pricing API reports the supported settlement scope. [Release notes](docs/releases/v0.34.0-qiwolf.37.md).
+**Release candidate: v0.34.0-qiwolf.38.** Generate a single 1024×1024 image through Qwen Token Plan and settle measured usage per image. The pricing API reports the supported settlement scope. [Release notes](docs/releases/v0.34.0-qiwolf.38.md).
 
 **Current stable release: [v0.34.0-qiwolf.36](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.36).** Native vision, automatic Qwen contracts and public model parameters. [Release notes](docs/releases/v0.34.0-qiwolf.36.md) · [Verified receipt](docs/acceptance/2026-12-01-qiwolf36-release/README.md).
 

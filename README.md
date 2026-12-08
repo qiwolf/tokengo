@@ -1,6 +1,6 @@
 # TokenGo
 
-**准备发行：v0.34.0-qiwolf.37**。新增千问 Token Plan 单张 1K 文生图、按张结算及计价 API 的自动结算范围。[版本说明](docs/releases/v0.34.0-qiwolf.37.md) · [发行与验收](docs/acceptance-status.md)。
+**准备发行：v0.34.0-qiwolf.38**。新增千问 Token Plan 单张 1K 文生图、按张结算及计价 API 的自动结算范围。[版本说明](docs/releases/v0.34.0-qiwolf.38.md) · [发行与验收](docs/acceptance-status.md)。
 
 **当前正式版：[v0.34.0-qiwolf.36](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.36)** — 原生视觉、千问自动匹配与公共模型参数。[版本说明](docs/releases/v0.34.0-qiwolf.36.md) · [发行收据](docs/acceptance/2026-12-01-qiwolf36-release/README.md)。
 

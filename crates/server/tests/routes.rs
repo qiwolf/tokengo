@@ -128,7 +128,7 @@ async fn readyz_really_checks_the_database() {
     assert_eq!(v["status"], "degraded", "库坏了还报 ok 就是假探活");
 }
 
-/// 三个对外端点：阶段 2 起是真的了，但**必须带对外 key**；路径本身绝不能是 404。
+/// 对外推理和模型目录端点必须校验网关 Key。
 #[tokio::test]
 async fn v1_endpoints_are_registered_and_gated_by_the_key() {
     let f = fixture();
@@ -136,6 +136,7 @@ async fn v1_endpoints_are_registered_and_gated_by_the_key() {
         ("POST", "/v1/chat/completions"),
         ("POST", "/v1/embeddings"),
         ("POST", "/v1/rerank"),
+        ("POST", "/v1/images/generations"),
         ("GET", "/v1/models"),
     ] {
         let s = status_of(test_app(&f), m, uri).await;
@@ -154,7 +155,6 @@ async fn dropped_upstream_endpoints_are_really_absent() {
     for (m, uri) in [
         ("POST", "/v1/moderations"),
         ("POST", "/v1/search"),
-        ("POST", "/v1/images/generations"),
         ("POST", "/v1/audio/speech"),
         ("POST", "/v1/decisions"),
         ("POST", "/api/chat"),     // Ollama

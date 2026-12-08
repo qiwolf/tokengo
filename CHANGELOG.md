@@ -1,11 +1,15 @@
 # 更新日志 / Changelog
 
-## v0.34.0-qiwolf.37
+## v0.34.0-qiwolf.38
 
-- 新增 `POST /v1/images/generations`。通过千问 Token Plan 的 `qwen-image-3.0-pro` 生成单张 1024×1024 PNG，返回图片 URL。
+- 新增 `POST /v1/images/generations`。通过千问 Token Plan 的 `qwen-image-3.0-pro` 生成单张 1024×1024 图片，返回图片 URL。
 - 渠道配置每张单价后，按供应方报告的 1K 输出数量结算。`GET /api/pricing/options` 返回对应的自动结算范围。
 
-[版本说明](docs/releases/v0.34.0-qiwolf.37.md) · [验收状态](docs/acceptance-status.md)
+[版本说明](docs/releases/v0.34.0-qiwolf.38.md) · [验收状态](docs/acceptance-status.md)
+
+## v0.34.0-qiwolf.37 — CI 未通过
+
+新增生图路由后，旧测试仍期望该路径返回 404。发行流程未发布此构建。[失败的主分支 CI](https://github.com/qiwolf/tokengo/actions/runs/48107236518)。
 
 ## v0.34.0-qiwolf.36 — 已正式发行
 
