@@ -1,5 +1,12 @@
 # 更新日志 / Changelog
 
+## v0.34.0-qiwolf.37
+
+- 新增 `POST /v1/images/generations`。通过千问 Token Plan 的 `qwen-image-3.0-pro` 生成单张 1024×1024 PNG，返回图片 URL。
+- 渠道配置每张单价后，按供应方报告的 1K 输出数量结算。`GET /api/pricing/options` 返回对应的自动结算范围。
+
+[版本说明](docs/releases/v0.34.0-qiwolf.37.md) · [验收状态](docs/acceptance-status.md)
+
 ## v0.34.0-qiwolf.36 — 已正式发行
 
 合并.35之后的20个提交：Responses流式完成态自定义工具调用识别；按原生协议探测图片输入及Key模型“能看图”独立设置；千问新端点自动匹配、上下文与输出联动；用户/管理员参数面板、首屏入口与授权API元数据；泛化任务参数、来源差异及嵌套目录上下文解析。数据库schema50→51，新增人工关闭视觉标记。

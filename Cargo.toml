@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.34.0-qiwolf.36"
+version = "0.34.0-qiwolf.37"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT"
