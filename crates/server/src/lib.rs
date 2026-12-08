@@ -85,6 +85,7 @@ pub fn app(state: SharedState) -> Router {
         .merge(search_tools::router())
         .merge(routes::billing::router())
         .merge(routes::audio::router())
+        .merge(routes::images::router())
         .merge(litellm_import::router())
         // 面板静态资源 + SPA 回退
         .merge(routes::web::router())

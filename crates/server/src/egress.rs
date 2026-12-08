@@ -28,8 +28,8 @@ pub struct Write {
     #[serde(default)]pub network_family:Option<String>,
 }
 #[derive(Clone,Copy,Hash,PartialEq,Eq)]
-pub enum Purpose {Inference,Subscription,Catalog,OAuth,OpenAiOAuth}
-impl Purpose {fn key(self)->&'static str{match self{Self::Inference=>"inference",Self::Subscription=>"subscription",Self::Catalog=>"catalog",Self::OAuth=>"oauth",Self::OpenAiOAuth=>"openai-oauth"}}}
+pub enum Purpose {Inference,ImageGeneration,Subscription,Catalog,OAuth,OpenAiOAuth}
+impl Purpose {fn key(self)->&'static str{match self{Self::Inference=>"inference",Self::ImageGeneration=>"image-generation",Self::Subscription=>"subscription",Self::Catalog=>"catalog",Self::OAuth=>"oauth",Self::OpenAiOAuth=>"openai-oauth"}}}
 #[derive(Default)]
 pub struct Runtime {clients:Mutex<HashMap<String,reqwest::Client>>}
 impl Runtime {pub fn invalidate(&self){self.clients.lock().unwrap_or_else(|e|e.into_inner()).clear();}}
@@ -132,6 +132,7 @@ fn client(state:&SharedState,row:Stored,purpose:Purpose)->Result<reqwest::Client
     if let Some(client)=state.egress.clients.lock().unwrap_or_else(|e|e.into_inner()).get(&key).cloned(){return Ok(client);}
     let mut builder=reqwest::Client::builder().user_agent(concat!("tokengo/",env!("CARGO_PKG_VERSION"))).tcp_nodelay(true).connect_timeout(Duration::from_secs(10)).pool_idle_timeout(Duration::from_secs(90));
     if purpose!=Purpose::Inference {builder=builder.redirect(reqwest::redirect::Policy::none());}
+    if purpose==Purpose::ImageGeneration {builder=builder.retry(reqwest::retry::never());}
     if matches!(purpose,Purpose::OAuth|Purpose::OpenAiOAuth){builder=builder.connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(20));}
     if legacy_openai_environment(purpose,&row.mode){builder=crate::openai_transport::configure(builder).map_err(str::to_owned)?;}
     builder=match row.mode.as_str(){
