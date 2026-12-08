@@ -17,7 +17,16 @@ use tokengo_shared::Channel;
 const MODEL: &str = "qwen-image-3.0-pro";
 const BASE_URL: &str = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1";
 const NATIVE_URL: &str = "https://token-plan.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation";
-const PATH: &str = "/v1/images/generations";
+pub(super) const PATH: &str = "/v1/images/generations";
+
+pub(super) const SIZE: &str = "1024x1024";
+pub(super) const IMAGE_COUNT: u32 = 1;
+
+pub(super) fn supports_source(base_url: &str, model: &str, upstream: &str) -> bool {
+    base_url.trim_end_matches('/') == BASE_URL
+        && tokengo_shared::same_model_name(model, MODEL)
+        && upstream == MODEL
+}
 
 pub fn router() -> Router<SharedState> {
     Router::new().route(PATH, post(generate))
@@ -39,8 +48,8 @@ impl ImageRequest {
             return Err(ApiError::not_found("Unsupported image generation model"));
         }
         if self.prompt.trim().is_empty()
-            || self.n.unwrap_or(1) != 1
-            || self.size.as_deref().unwrap_or("1024x1024") != "1024x1024"
+            || self.n.unwrap_or(IMAGE_COUNT) != IMAGE_COUNT
+            || self.size.as_deref().unwrap_or(SIZE) != SIZE
             || self.response_format.as_deref().unwrap_or("url") != "url"
         {
             return Err(ApiError::bad_request(
@@ -50,7 +59,7 @@ impl ImageRequest {
         Ok(json!({
             "model": MODEL,
             "input": {"messages":[{"role":"user","content":[{"text":self.prompt}]}]},
-            "parameters":{"n":1,"size":"1024*1024"}
+            "parameters":{"n":IMAGE_COUNT,"size":"1024*1024"}
         }))
     }
 }
@@ -73,8 +82,7 @@ fn source(state: &SharedState, auth: &db::identity::AuthContext) -> Result<Sourc
     let conn = state.conn();
     for channel in db::model_routes::channels_for(&conn, MODEL)? {
         if !channel.enabled
-            || channel.base_url.trim_end_matches('/') != BASE_URL
-            || channel.model_alias.as_deref().unwrap_or(MODEL) != MODEL
+            || !supports_source(&channel.base_url, MODEL, channel.model_alias.as_deref().unwrap_or(MODEL))
         {
             continue;
         }

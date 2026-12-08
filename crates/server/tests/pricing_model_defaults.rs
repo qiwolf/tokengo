@@ -117,3 +117,54 @@ async fn explicit_price_bounds_remain_editable_and_invalid_explicit_values_never
  for model in ["embed","rank"] {let mut body=f.price(model);body["max_input_tokens"]=json!(4096);body["max_output_tokens"]=json!(0);let(status,v)=f.call("/api/pricing",Some(body.clone()),true).await;assert_eq!(status,StatusCode::OK,"{v}");assert_eq!(v["price"]["max_input_tokens"],4096);assert_eq!(v["price"]["max_output_tokens"],0);body["max_output_tokens"]=json!(64);assert_eq!(f.call("/api/pricing",Some(body),true).await.0,StatusCode::BAD_REQUEST);}
  assert_eq!(original,db::settings::get(&f.state.conn(),&format!("channel_protocols:{}",f.channel)).unwrap());
 }
+
+#[tokio::test]
+async fn qwen_image_settlement_metadata_matches_only_the_supported_source_and_model() {
+    let f = Fixture::new();
+    let qwen_channel = {
+        let c = f.state.conn();
+        let pro = "qwen-image-3.0-pro";
+        let standard = "qwen-image-3.0";
+        for model in [pro, standard] {
+            db::kinds::set(&c, model, tokengo_shared::ModelKind::Image).unwrap();
+        }
+        let channel = db::channels::create(&c, &db::channels::NewChannel {
+            name: "Qwen Token Plan fixture".into(),
+            base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1".into(),
+            enabled: true,
+            unwrap_envelope: false,
+            max_concurrent: 0,
+        }).unwrap();
+        for id in [channel, tokengo_shared::ChannelId(f.channel)] {
+            db::channels::set_secret(&c, &f.state.secrets, id, "fixture-secret").unwrap();
+            db::channels::set_models(&c, id, &[
+                db::channels::ModelMapping::new(pro, Some(pro.into()), false),
+                db::channels::ModelMapping::new(standard, Some(standard.into()), false),
+            ]).unwrap();
+        }
+        db::provider_pool::backfill(&c, &f.state.secrets).unwrap();
+        assert!(db::provider_pool::source_credential(&c, channel.0).unwrap().unwrap().enabled);
+        channel.0
+    };
+    let (status, value) = f.call("/api/pricing/options", None, true).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let options = value["options"].as_array().unwrap();
+    for (channel, upstream, expected) in [
+        (qwen_channel, "qwen-image-3.0-pro", true),
+        (qwen_channel, "qwen-image-3.0", false),
+        (f.channel, "qwen-image-3.0-pro", false),
+    ] {
+        let row = options.iter().find(|row| row["channel_id"] == channel && row["upstream"] == upstream).unwrap();
+        assert_eq!(row["automatic_settlement"], expected, "{row}");
+        if expected {
+            assert_eq!(row["automatic_settlement_scope"], json!({
+                "endpoint": "/v1/images/generations",
+                "mode": "text_to_image",
+                "size": "1024x1024",
+                "max_images": 1
+            }));
+        } else {
+            assert!(row.get("automatic_settlement_scope").is_none(), "{row}");
+        }
+    }
+}
