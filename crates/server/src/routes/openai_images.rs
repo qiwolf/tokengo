@@ -20,14 +20,22 @@ use tokengo_shared::{Channel, ChannelId};
 
 pub(super) const MULTIPART_LIMIT: usize = 64 * 1024 * 1024;
 const RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
+const DEFAULT_TIMEOUT_SECONDS: u64 = 150;
+const MAX_TIMEOUT_SECONDS: u64 = 900;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
     pub generations: bool,
     pub edits: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
 }
 impl Config {
+    fn timeout(self) -> Duration {
+        Duration::from_secs(self.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS))
+    }
+
     fn permits(self, path: &str) -> bool {
         if path == images::EDIT_PATH {
             self.edits
@@ -92,6 +100,14 @@ async fn put_config(
     let c = state.conn();
     let source = channels::get(&c, ChannelId(channel))?
         .ok_or_else(|| ApiError::not_found("Source does not exist"))?;
+    if config
+        .timeout_seconds
+        .is_some_and(|seconds| !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds))
+    {
+        return Err(ApiError::bad_request(format!(
+            "Image upstream timeout_seconds must be between 1 and {MAX_TIMEOUT_SECONDS}"
+        )));
+    }
     if config.enabled()
         && (!valid_base(&source.base_url) || images::is_qwen_image_base(&source.base_url))
     {
@@ -187,6 +203,7 @@ pub(super) struct Source {
     model: String,
     secret: Option<String>,
     price: Option<billing::UnitPrice>,
+    timeout: Duration,
 }
 
 pub(super) fn select(
@@ -227,7 +244,8 @@ pub(super) fn select(
                 return Ok(None);
             }
         }
-        if !load(&c, id)?.permits(path)
+        let config = load(&c, id)?;
+        if !config.permits(path)
             || !valid_base(&channel.base_url)
             || images::is_qwen_image_base(&channel.base_url)
         {
@@ -261,6 +279,7 @@ pub(super) fn select(
             model: upstream_model,
             secret,
             price,
+            timeout: config.timeout(),
         }));
     }
     Ok(None)
@@ -398,6 +417,7 @@ pub(super) async fn forward(
         || fresh.credential != selected.credential
         || fresh.model != selected.model
         || fresh.price != selected.price
+        || fresh.timeout != selected.timeout
     {
         return Err(source_changed());
     }
@@ -410,7 +430,7 @@ pub(super) async fn forward(
     let endpoint = path.strip_prefix("/v1/").expect("known image endpoint");
     let mut request = client
         .post(crate::upstream::join_url(&fresh.channel.base_url, endpoint))
-        .timeout(Duration::from_secs(150));
+        .timeout(fresh.timeout);
     for (name, value) in crate::upstream::build_headers(
         &fresh.channel,
         fresh.secret.as_deref(),

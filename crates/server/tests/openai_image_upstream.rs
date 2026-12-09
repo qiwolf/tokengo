@@ -6,6 +6,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokengo_server::{AppState, Config, SharedState, app, db};
 use tower::ServiceExt;
 
@@ -275,6 +276,116 @@ async fn standard_images_forward_json_and_multipart_and_meter_actual_results() {
                 (None, None, "unknown".into())
             ]
         );
+    }
+    task.abort();
+    drop(state);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn image_timeout_override_is_validated_and_isolated_to_one_channel() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let mock = Router::new().route(
+            "/v1/images/generations",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                Json(json!({"data":[{"b64_json":PIXEL}]}))
+            }),
+        );
+        axum::serve(listener, mock).await.unwrap();
+    });
+    let dir = std::env::temp_dir().join(format!("tokengo-image-timeout-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = AppState::init(Config {
+        db_path: dir.join("db"),
+        master_key_path: dir.join("master").to_string_lossy().into_owned(),
+        ..Default::default()
+    })
+    .unwrap();
+    let (overridden, legacy, key, admin) = {
+        let conn = state.conn();
+        let create_source = |name: &str| {
+            let channel = db::channels::create(
+                &conn,
+                &db::channels::NewChannel {
+                    name: name.into(),
+                    base_url: url.clone(),
+                    enabled: true,
+                    unwrap_envelope: false,
+                    max_concurrent: 1,
+                },
+            )
+            .unwrap();
+            db::channels::set_models(
+                &conn,
+                channel,
+                &[db::channels::ModelMapping::new(name, None, false)],
+            )
+            .unwrap();
+            channel.0
+        };
+        let overridden = create_source("timeout-override");
+        let legacy = create_source("timeout-legacy");
+        let (_, key) = db::identity::create_key(
+            &conn,
+            1,
+            "fixture gateway key",
+            &Default::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        let admin = db::sessions::create_session(&conn, None).unwrap();
+        (overridden, legacy, key, admin)
+    };
+    let config_path = |channel| format!("/api/image-upstream/{channel}");
+    for (id, config) in [
+        (overridden, json!({"generations":true,"edits":false,"timeout_seconds":1})),
+        (legacy, json!({"generations":true,"edits":false})),
+    ] {
+        let path = config_path(id);
+        let (status, body) = request(
+            &state, "PUT", &path, Some(&admin), "application/json", config.to_string(),
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, config);
+    }
+    for invalid in [0, 901] {
+        let (status, _) = request(
+            &state,
+            "PUT",
+            &config_path(overridden),
+            Some(&admin),
+            "application/json",
+            json!({"generations":true,"edits":false,"timeout_seconds":invalid}).to_string(),
+        ).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, config) = request(
+        &state,
+        "GET",
+        &config_path(overridden),
+        Some(&admin),
+        "application/json",
+        Body::empty(),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(config["timeout_seconds"], 1);
+    for (model, expected) in [
+        ("timeout-override", StatusCode::BAD_GATEWAY),
+        ("timeout-legacy", StatusCode::OK),
+    ] {
+        let (status, body) = request(
+            &state,
+            "POST",
+            "/v1/images/generations",
+            Some(&key),
+            "application/json",
+            json!({"model":model,"prompt":"draw"}).to_string(),
+        ).await;
+        assert_eq!(status, expected, "{model}: {body}");
     }
     task.abort();
     drop(state);

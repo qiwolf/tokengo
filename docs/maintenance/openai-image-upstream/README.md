@@ -8,6 +8,8 @@ TokenGo 的两个图片路由可按渠道启用 OpenAI 兼容转发，适用于�
 {"generations":true,"edits":true}
 ```
 
+`timeout_seconds` 可选。省略或填 `null` 时，该渠道沿用 150 秒。填写 1 至 900 的整数可单独调整这一渠道的同步图片请求超时。保存时同时提交两个操作开关。
+
 | TokenGo 入口 | 上游请求 |
 | --- | --- |
 | `POST /v1/images/generations` | 转发 JSON，按渠道映射改写 `model`，保留 `prompt`、`size`、`quality` 等字段 |
