@@ -8,7 +8,7 @@
 | 渠道参数探测 | 隔离回归覆盖正常探测、管理员会话失效及渠道配置变更。会话失效后保留原探测记录。 |
 | 模型与供应方兼容性 | 沿用 [.40 发行收据](acceptance/2026-12-09-qiwolf40-release/README.md) 的证据。 |
 
-正式版 CI 和公开制品正在核验。[版本说明](releases/v0.34.0-qiwolf.41.md)。
+北京时间 2026-12-09 21:09:46 正式发行。源码 `1ba3d4e5a26f`。主分支 CI、发行 CI 和九项公开附件核验通过。[发行收据](acceptance/2026-12-09-qiwolf41-release/README.md)。[版本说明](releases/v0.34.0-qiwolf.41.md)。
 
 ## v0.34.0-qiwolf.40 自建 OpenAI 兼容图像上游与 KEY 模型权限
 

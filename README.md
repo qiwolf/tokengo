@@ -1,8 +1,8 @@
 # TokenGo
 
-**新版 v0.34.0-qiwolf.41 正在发行核验。** KEY 限流可清空并恢复继承；渠道探测确认管理员会话仍有效后才写入结果。[版本说明](docs/releases/v0.34.0-qiwolf.41.md)。
+**当前正式版 [v0.34.0-qiwolf.41](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.41)**。KEY 限流可清空并恢复继承，渠道探测保存前复核管理员会话。[版本说明](docs/releases/v0.34.0-qiwolf.41.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf41-release/README.md)。
 
-**当前正式版 [v0.34.0-qiwolf.40](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.40)**。用户可在账号授权内管理名下 KEY 的模型，自建 OpenAI 兼容图像上游可按渠道配置。[版本说明](docs/releases/v0.34.0-qiwolf.40.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf40-release/README.md)。
+**上一正式版 [v0.34.0-qiwolf.40](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.40)**。用户可在账号授权内管理名下 KEY 的模型，自建 OpenAI 兼容图像上游可按渠道配置。[版本说明](docs/releases/v0.34.0-qiwolf.40.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf40-release/README.md)。
 
 **上一正式版 [v0.34.0-qiwolf.39](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.39)**。千问 1K、2K 文生图和图像编辑，分别计量参考图和输出图。[版本说明](docs/releases/v0.34.0-qiwolf.39.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf39-release/README.md)。
 
