@@ -8,7 +8,7 @@
 | 用户 KEY 的模型配置 | 先行生产补丁验证所有者编辑管理员代建、管理员修改过和委派的 KEY，检查保存后 Bearer 模型目录及越权拒绝。该验收未向上游发出模型调用。 |
 | 千问 Token Plan 原生图像能力 | 沿用 .39 的真实供应方证据。[.39 发行收据](acceptance/2026-12-09-qiwolf39-release/README.md)。 |
 
-正式版 CI 和公开制品正在核验。[版本说明](releases/v0.34.0-qiwolf.40.md)。
+北京时间 2026-12-09 19:30:12 正式发行。源码 `ea7a5382cfaf`。主分支 CI、发行 CI 和九项公开附件核验通过。[发行收据](acceptance/2026-12-09-qiwolf40-release/README.md)。[版本说明](releases/v0.34.0-qiwolf.40.md)。
 
 ## v0.34.0-qiwolf.39 千问图像生成与编辑
 

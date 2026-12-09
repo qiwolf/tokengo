@@ -6,7 +6,7 @@
 
 自建 Omni 渠道的先行生产补丁完成 1K、2K 文生图及 1K 编辑，核对 PNG 像素尺寸。2K 使用按渠道配置的请求超时。第三方自建服务仍按各自协议与配置核实。
 
-正式版使用 schema 52。主分支 CI、发行 CI 和公开制品正在核验。[版本说明](releases/v0.34.0-qiwolf.40.md)。
+正式版使用 schema 52。北京时间 2026-12-09 19:30:12 正式发行。源码 `ea7a5382cfaf`。主分支 CI、发行 CI 和九项公开附件核验通过。[发行收据](acceptance/2026-12-09-qiwolf40-release/README.md)。[版本说明](releases/v0.34.0-qiwolf.40.md)。
 
 ## v0.34.0-qiwolf.39 千问图像生成与编辑
 
