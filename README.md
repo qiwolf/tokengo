@@ -1,10 +1,9 @@
 # TokenGo
 
-**准备发行 v0.34.0-qiwolf.39**。千问文生图与图像编辑支持 1K、2K，并分别计量参考图和输出图。[版本说明](docs/releases/v0.34.0-qiwolf.39.md) · [调用和计价](docs/maintenance/qwen-image-editing/README.md)。
+**当前正式版 [v0.34.0-qiwolf.39](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.39)**。千问 1K、2K 文生图和图像编辑，分别计量参考图和输出图。[版本说明](docs/releases/v0.34.0-qiwolf.39.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf39-release/README.md)。
 
-**当前正式版 [v0.34.0-qiwolf.38](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.38)**。千问单张 1K 文生图、按张结算和计价范围。[版本说明](docs/releases/v0.34.0-qiwolf.38.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf38-release/README.md)。
+**上一正式版 [v0.34.0-qiwolf.38](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.38)**。千问单张 1K 文生图、按张结算和计价范围。[版本说明](docs/releases/v0.34.0-qiwolf.38.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf38-release/README.md)。
 
-**上一正式版：[v0.34.0-qiwolf.36](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.36)** — 原生视觉、千问自动匹配与公共模型参数。[版本说明](docs/releases/v0.34.0-qiwolf.36.md) · [发行收据](docs/acceptance/2026-12-01-qiwolf36-release/README.md)。
 
 2026-11-30 模型参数首屏入口与连续明细修正 [Details](docs/maintenance/user-model-parameters-visibility-20261130/README.md).
 
