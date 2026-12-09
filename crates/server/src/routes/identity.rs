@@ -304,9 +304,12 @@ async fn update_key(
         identity::validate_name(&v).map_err(bad)?;
         row.name = v.trim().into();
     }
+    let mut model_restriction_set = false;
     if let Some(v) = body.policy {
         v.validate().map_err(bad)?;
         db::passthrough::validate_service_grants(&c,row.policy.allowed_services.as_deref(),v.allowed_services.as_deref()).map_err(bad)?;
+        model_restriction_set = v.allowed_models.is_some()
+            && !(v.models_within(&row.policy) && row.policy.models_within(&v));
         row.policy = v;
     }
     if let Some(v) = body.expires_at {
@@ -340,7 +343,11 @@ async fn update_key(
             },
             "key",
             id,
-            json!({"user_id":row.user_id,"enabled":row.enabled}),
+            json!({
+                "user_id": row.user_id,
+                "enabled": row.enabled,
+                "model_restriction_set": model_restriction_set,
+            }),
         )
     })?;
     Ok(Json(json!({"key":key_view(&c,&row)?})))

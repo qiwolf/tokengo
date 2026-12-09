@@ -1267,3 +1267,65 @@ async fn deleting_disabled_key_rolls_back_revocation_and_tombstone_when_audit_fa
         let retained=db::identity::key(&c,id).unwrap().unwrap();assert!(retained.revoked_at.is_none(),"failed audit must roll back implicit revocation");assert!(!retained.enabled);assert!(!db::identity::key_deleted(&c,id).unwrap());
     }
 }
+
+#[tokio::test]
+async fn self_created_key_can_change_models_within_owner_scope_until_admin_restricts_it() {
+    let f = Fixture::new();
+    let (status, user, _) = f.admin("POST", "/api/managed-users", json!({
+        "username":"model-owner","display_name":"Model owner","password":PASSWORD,
+        "policy":{"allowed_models":["a","b","c"],"rpm":10}
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{user}");
+    let user_id = user["user"]["id"].as_i64().unwrap();
+    let (_, cookie) = f.login("model-owner", PASSWORD).await;
+    let (status, created, _) = f.req("POST", "/api/account/keys", Some(&cookie), None, true, None,
+        json!({"name":"my key","policy":{"allowed_models":["a"],"rpm":5}})).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["key"]["id"].as_i64().unwrap();
+    let own = format!("/api/account/keys/{id}");
+    let admin = format!("/api/vkeys/{id}");
+
+    let (status, response, _) = f.admin("PATCH", &admin, json!({"name":"renamed"})).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let (status, response, _) = f.admin("PATCH", &admin,
+        json!({"policy":{"allowed_models":["A"],"rpm":4}})).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    for models in [json!(["a","b"]), json!([]), json!(["b","c"])] {
+        let (status, response, _) = f.req("PATCH", &own, Some(&cookie), None, true, None,
+            json!({"policy":{"allowed_models":models,"rpm":4}})).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["key"]["policy"]["allowed_models"], models);
+    }
+    for policy in [
+        json!({"allowed_models":["outside"],"rpm":4}),
+        json!({"allowed_models":null,"rpm":4}),
+        json!({"allowed_models":["b"],"rpm":8}),
+    ] {
+        let (status, response, _) = f.req("PATCH", &own, Some(&cookie), None, true, None,
+            json!({"policy":policy})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+    }
+
+    let (status, response, _) = f.admin("PATCH", &admin,
+        json!({"policy":{"allowed_models":["b"],"rpm":4}})).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let (status, response, _) = f.req("PATCH", &own, Some(&cookie), None, true, None,
+        json!({"policy":{"allowed_models":["b","c"],"rpm":4}})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+
+    let (status, created, _) = f.admin("POST", &format!("/api/users/{user_id}/keys"),
+        json!({"name":"admin key","policy":{"allowed_models":["a"],"rpm":5}})).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let admin_created = created["key"]["id"].as_i64().unwrap();
+    let (status, response, _) = f.req("PATCH", &format!("/api/account/keys/{admin_created}"),
+        Some(&cookie), None, true, None,
+        json!({"policy":{"allowed_models":["a","b"],"rpm":5}})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+
+    let (status, response, _) = f.req("GET", "/api/account/keys", Some(&cookie), None, false, None, json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let keys = response["keys"].as_array().unwrap();
+    let find = |id| keys.iter().find(|key| key["id"] == id).unwrap();
+    assert_eq!(find(id)["policy"]["allowed_models"], json!(["b"]));
+    assert_eq!(find(admin_created)["policy"]["allowed_models"], json!(["a"]));
+}

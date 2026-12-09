@@ -462,13 +462,20 @@ async fn own_update(
     }
     if let Some(p) = body.policy {
         p.validate().map_err(invalid)?;
-        // Null inherits owner/ancestor limits, but must not erase this key's
-        // existing explicit restriction through a self-service edit.
+        let mut prior_limits = row.policy.clone();
+        if !p.models_within(&prior_limits) && identity::owner_can_expand_key_models(&c, id)? {
+            prior_limits.allowed_models = None;
+        }
+        // Service inheritance must preserve an explicit restriction on this key.
         let service_widening = p.allowed_services.is_none() && row.policy.allowed_services.is_some();
         let legacy_service_escalation=u.policy.allowed_services.is_none() && p.allowed_services.as_ref().is_some_and(|ids| {
             ids.iter().any(|id|row.policy.allowed_services.as_ref().is_none_or(|old|!old.contains(id)))
         });
-        if legacy_service_escalation || service_widening || p.admin_access || !p.no_broader_than(&row.policy) || !p.no_broader_than(&safe_policy(&u))
+        if legacy_service_escalation
+            || service_widening
+            || p.admin_access
+            || !p.no_broader_than(&prior_limits)
+            || !p.no_broader_than(&safe_policy(&u))
         {
             return Err(forbidden());
         }

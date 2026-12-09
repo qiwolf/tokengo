@@ -455,4 +455,5 @@ END;
     (49, concat!(include_str!("model_specifications.sql"), "\n", include_str!("model_specification_defaults.sql"))),
     (50, include_str!("model_specification_catalog.sql")),
     (51, include_str!("channel_vision_manual_off.sql")),
+    (52, include_str!("key_model_edit_scope.sql")),
 ];

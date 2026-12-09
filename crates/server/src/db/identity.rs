@@ -124,13 +124,16 @@ impl Policy {
             max_concurrent: minimum(self.max_concurrent, other.max_concurrent),
         }
     }
-    /// An explicitly requested child policy must not claim broader access than its parent.
-    pub fn no_broader_than(&self, parent: &Self) -> bool {
-        let models = match (&self.allowed_models, &parent.allowed_models) {
+    pub(crate) fn models_within(&self, parent: &Self) -> bool {
+        match (&self.allowed_models, &parent.allowed_models) {
             (None, Some(_)) => false,
             (Some(a), Some(b)) => a.iter().all(|n| b.iter().any(|p| same_model_name(n, p))),
             _ => true,
-        };
+        }
+    }
+
+    /// An explicitly requested child policy must not claim broader access than its parent.
+    pub fn no_broader_than(&self, parent: &Self) -> bool {
         let channels = match (&self.allowed_channels, &parent.allowed_channels) {
             (None, Some(_)) => false,
             (Some(a), Some(b)) => a.iter().all(|n| b.contains(n)),
@@ -151,7 +154,7 @@ impl Policy {
                 _ => true,
             }
         }
-        models
+        self.models_within(parent)
             && channels
             && services
             && (!self.allow_paid || parent.allow_paid)
@@ -540,6 +543,15 @@ pub fn create_key_recoverable(
 pub fn self_paused(c: &Connection, key: &VKey) -> Result<bool> {
     Ok(super::settings::get(c,&format!("self_paused_key:{}",key.id))?.as_deref()==Some(key.user_id.to_string().as_str()))
 }
+/// Whether the browser owner may expand this key's model list within the account scope.
+pub(crate) fn owner_can_expand_key_models(c: &Connection, key_id: i64) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT owner_model_editable FROM gateway_keys WHERE id=?1",
+        [key_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn clear_self_pause(c: &Connection, id: i64) -> Result<()> {
     c.execute("DELETE FROM settings WHERE key=?1",[format!("self_paused_key:{id}")])?;
     Ok(())
