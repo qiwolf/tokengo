@@ -1,5 +1,7 @@
 # TokenGo
 
+**v0.34.0-qiwolf.41 is undergoing release verification.** Clearing a key rate limit restores inheritance. Channel discovery checks that the administrator session is still valid before saving results. [Release notes](docs/releases/v0.34.0-qiwolf.41.md).
+
 **Current stable release [v0.34.0-qiwolf.40](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.40).** Account owners can manage model assignments on their keys. Self-hosted OpenAI-compatible image upstreams are configurable per channel. [Release notes](docs/releases/v0.34.0-qiwolf.40.md) · [Release receipt](docs/acceptance/2026-12-09-qiwolf40-release/README.md).
 
 **Previous stable release [v0.34.0-qiwolf.39](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.39).** Qwen 1K and 2K image generation and editing with separate input and output image metering. [Release notes](docs/releases/v0.34.0-qiwolf.39.md) · [Release receipt](docs/acceptance/2026-12-09-qiwolf39-release/README.md).

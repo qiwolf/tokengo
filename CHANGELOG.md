@@ -1,5 +1,13 @@
 # 更新日志 / Changelog
 
+## v0.34.0-qiwolf.41 — 发行核验中
+
+- 修复 KEY 限流无法清空或调回的问题。RPM、TPM 和最大并发留空时继承账号与父 KEY 上限，编辑限流时保留未改动的模型与渠道授权。
+- 渠道参数探测保存前复核管理员会话与渠道配置，会话失效时保留已有结果。
+- 数据库继续使用 schema 52。
+
+[版本说明](docs/releases/v0.34.0-qiwolf.41.md) · [验收状态](docs/acceptance-status.md)。
+
 ## v0.34.0-qiwolf.40 — 已正式发行
 
 北京时间 2026-12-09 19:30:12 正式发行。源码 `ea7a5382cfaf`。主分支 CI、发行 CI 和九项公开附件核验通过。[发行收据](docs/acceptance/2026-12-09-qiwolf40-release/README.md)。
