@@ -1269,7 +1269,7 @@ async fn deleting_disabled_key_rolls_back_revocation_and_tombstone_when_audit_fa
 }
 
 #[tokio::test]
-async fn self_created_key_can_change_models_within_owner_scope_until_admin_restricts_it() {
+async fn owner_can_edit_models_on_any_key_including_admin_created_or_edited_keys() {
     let f = Fixture::new();
     let (status, user, _) = f.admin("POST", "/api/managed-users", json!({
         "username":"model-owner","display_name":"Model owner","password":PASSWORD,
@@ -1311,7 +1311,7 @@ async fn self_created_key_can_change_models_within_owner_scope_until_admin_restr
     assert_eq!(status, StatusCode::OK, "{response}");
     let (status, response, _) = f.req("PATCH", &own, Some(&cookie), None, true, None,
         json!({"policy":{"allowed_models":["b","c"],"rpm":4}})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+    assert_eq!(status, StatusCode::OK, "{response}");
 
     let (status, created, _) = f.admin("POST", &format!("/api/users/{user_id}/keys"),
         json!({"name":"admin key","policy":{"allowed_models":["a"],"rpm":5}})).await;
@@ -1320,12 +1320,50 @@ async fn self_created_key_can_change_models_within_owner_scope_until_admin_restr
     let (status, response, _) = f.req("PATCH", &format!("/api/account/keys/{admin_created}"),
         Some(&cookie), None, true, None,
         json!({"policy":{"allowed_models":["a","b"],"rpm":5}})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+    assert_eq!(status, StatusCode::OK, "{response}");
 
     let (status, response, _) = f.req("GET", "/api/account/keys", Some(&cookie), None, false, None, json!(null)).await;
     assert_eq!(status, StatusCode::OK, "{response}");
     let keys = response["keys"].as_array().unwrap();
     let find = |id| keys.iter().find(|key| key["id"] == id).unwrap();
-    assert_eq!(find(id)["policy"]["allowed_models"], json!(["b"]));
-    assert_eq!(find(admin_created)["policy"]["allowed_models"], json!(["a"]));
+    assert_eq!(find(id)["policy"]["allowed_models"], json!(["b","c"]));
+    assert_eq!(find(admin_created)["policy"]["allowed_models"], json!(["a","b"]));
+}
+
+#[tokio::test]
+async fn account_owner_can_set_delegated_key_models_without_bypassing_ancestor_lifecycle() {
+    let f = Fixture::new();
+    let (status, user, _) = f.admin("POST", "/api/managed-users", json!({
+        "username":"delegated-models","display_name":"Delegated model owner","password":PASSWORD,
+        "policy":{"allowed_models":["a","b"],"rpm":10}
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{user}");
+    let user_id = user["user"]["id"].as_i64().unwrap();
+    let (status, parent, _) = f.admin("POST", &format!("/api/users/{user_id}/keys"), json!({
+        "name":"delegating key","policy":{"allowed_models":["a"],"rpm":5}
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{parent}");
+    let parent_id = parent["key"]["id"].as_i64().unwrap();
+    let parent_secret = parent["secret"].as_str().unwrap();
+
+    let delegate = |models| f.req("POST", "/v1/keys", None, Some(parent_secret), false, None,
+        json!({"name":"child key","policy":{"allowed_models":models,"rpm":5}}));
+    assert_eq!(delegate(json!(["b"])).await.0, StatusCode::FORBIDDEN);
+    let (status, child, _) = delegate(json!(["a"])).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let child_id = child["key"]["id"].as_i64().unwrap();
+    let child_secret = child["secret"].as_str().unwrap().to_owned();
+    let (_, cookie) = f.login("delegated-models", PASSWORD).await;
+    let path = format!("/api/account/keys/{child_id}");
+
+    let (status, updated, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
+        json!({"policy":{"allowed_models":["b"],"rpm":5}})).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let effective = f.state.authenticate_context(child_secret.clone()).await.unwrap().effective_policy();
+    assert_eq!(effective.allowed_models, Some(vec!["b".to_owned()]));
+    assert_eq!(effective.rpm, Some(5));
+
+    assert_eq!(f.admin("PATCH",&format!("/api/vkeys/{parent_id}"),
+        json!({"enabled":false})).await.0, StatusCode::OK);
+    assert!(f.state.authenticate_context(child_secret).await.is_none());
 }

@@ -157,14 +157,14 @@ print("会话已撤销，再次访问返回401")
 | POST /api/managed-users/{id}/login-credential | `{username,password,display_name?}`；仅为尚无凭证的历史用户补登录，不重挂既有账号 | `{user}` |
 | GET /api/account/keys | 从普通Cookie会话推导owner，返回本人Key/历史费用摘要/安全策略/获准可见模型/32把上限 | `{keys,policy,budget,models,max_active_keys}` |
 | POST /api/account/keys | `{name,policy?,expires_at?,limit_micro?}`；顶级Key归属当前user，不要求先有VKey；事务内检查活动Key数 | `{key,secret}`；同时加密留存，可通过显示接口再次读取 |
-| PATCH /api/account/keys/{id} | `{name?,policy?,enabled?,expires_at?,limit_micro?,revoke?}`；本人创建且未被管理员限制模型的顶级 Key，可在账号授权内增减模型。其他 Key 的模型范围及所有 Key 的其余权限延续原有收紧规则；允许暂停、撤销及恢复自己暂停的未到期Key，恢复须通过祖先有效性和活动Key数量检查；不能恢复管理员停用或已撤销的Key | `{key}` |
+| PATCH /api/account/keys/{id} | `{name?,policy?,enabled?,expires_at?,limit_micro?,revoke?}`；可在账号授权内增减本人名下 Key 的模型。Key 的其余权限延续原有收紧规则；允许暂停、撤销及恢复自己暂停的未到期Key，恢复须通过祖先有效性和活动Key数量检查；不能恢复管理员停用或已撤销的Key | `{key}` |
 | DELETE /api/account/keys/{id} | 撤销本人Key；非本人404；已撤销不能复活 | `{key}` |
 | POST /api/account/keys/{id}/delete | 本人浏览器会话+CSRF；可删除已停用、本人暂停或已撤销Key；删除时原子永久撤销；仍启用且未撤销409，跨用户404；幂等且保留历史 | `{key,deleted:true,id}` |
 | POST /api/vkeys/{id}/delete | 管理授权；可删除已停用、本人暂停或已撤销Key；删除时原子永久撤销；仍启用且未撤销409；首次写key.delete审计，重复幂等 | `{key,deleted:true,id}` |
 | POST /api/account/keys/{id}/reveal | 本人浏览器+CSRF；读取加密副本，成功前写审计，响应no-store；已删除404/历史无密文409 | `{key:完整Key字符串}` |
 | POST /api/vkeys/{id}/reveal | 管理授权；同上，不自动授予独立运维令牌访问 | `{key:完整Key字符串}` |
 
-升级时依据创建和管理审计识别历史 Key。无法确认由本人创建，或旧审计显示管理员修改过但无法判断是否改了模型范围的 Key，保留其现有模型限制。管理员为 Key 保存不同的显式模型白名单后，用户仍可收紧该白名单。
+用户可以重新指定本人名下任意 Key 的模型，包括管理员创建、管理员修改过和由父 Key 委派的 Key。用户在浏览器中重新指定委派 Key 的模型后，模型白名单以账号授权和该次选择为准。父 Key 继续约束启停、撤销、有效期及其他权限。使用 Bearer Key 委派新 Key 时，仍须遵守父 Key 的有效授权。
 
 统一管理入口支持root会话和明确登记的独立运维令牌，保留现有root运维Bearer兼容；独立令牌不返回root账号投影，也不因此获得root安全或令牌签发权限。普通自助Key接口只接受浏览器会话，Cookie写操作沿用CSRF门，Cookie/Bearer混合拒绝。所有新响应加no-store。模型选项不泄露未授权来源配置或凭据；新 Key 用安全摘要鉴权，另用服务器主密钥加密保存可再次显示的副本；列表永不返回 secret 或密文。
 

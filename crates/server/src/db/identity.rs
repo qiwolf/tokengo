@@ -437,6 +437,7 @@ pub fn context(c: &Connection, key_id: i64) -> Result<Option<AuthContext>> {
     let mut ancestors = Vec::new();
     let mut expires_at: Option<i64> = None;
     let mut current = Some(own);
+    let mut models_selected_by_owner = false;
     let mut seen = std::collections::HashSet::new();
     while let Some(row) = current {
         if seen.len() >= 32
@@ -454,7 +455,21 @@ pub fn context(c: &Connection, key_id: i64) -> Result<Option<AuthContext>> {
         if let Some(expiry) = row.expires_at {
             expires_at = Some(expires_at.map_or(expiry, |current| current.min(expiry)));
         }
-        policy = policy.intersection(&row.policy);
+        // An account-owner model selection takes precedence over older model
+        // lists higher in the chain. The ancestor credentials still constrain
+        // all other capabilities and must remain active.
+        if models_selected_by_owner {
+            let allowed_models = policy.allowed_models.take();
+            policy = policy.intersection(&row.policy);
+            policy.allowed_models = allowed_models;
+        } else {
+            policy = policy.intersection(&row.policy);
+            if row.parent_key_id.is_some() {
+                models_selected_by_owner = super::settings::get_bool(
+                    c, &owner_model_selection_setting(row.id), false,
+                )?;
+            }
+        }
         current = if let Some(parent) = row.parent_key_id {
             match key(c, parent)? {
                 Some(row) => Some(row),
@@ -543,13 +558,8 @@ pub fn create_key_recoverable(
 pub fn self_paused(c: &Connection, key: &VKey) -> Result<bool> {
     Ok(super::settings::get(c,&format!("self_paused_key:{}",key.id))?.as_deref()==Some(key.user_id.to_string().as_str()))
 }
-/// Whether the browser owner may expand this key's model list within the account scope.
-pub(crate) fn owner_can_expand_key_models(c: &Connection, key_id: i64) -> Result<bool> {
-    Ok(c.query_row(
-        "SELECT owner_model_editable FROM gateway_keys WHERE id=?1",
-        [key_id],
-        |row| row.get(0),
-    )?)
+pub(crate) fn owner_model_selection_setting(key_id: i64) -> String {
+    format!("owner_selected_key_models:{key_id}")
 }
 
 pub fn clear_self_pause(c: &Connection, id: i64) -> Result<()> {

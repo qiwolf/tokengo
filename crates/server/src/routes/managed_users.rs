@@ -460,12 +460,15 @@ async fn own_update(
         if !row.enabled && active>=MAX_ACTIVE_KEYS { return Err(invalid("活动密钥已达32把，请先停用或撤销其他密钥")); }
         row.enabled=true;
     }
+    let mut owner_selected_models = false;
     if let Some(p) = body.policy {
         p.validate().map_err(invalid)?;
+        let account_limits = safe_policy(&u);
         let mut prior_limits = row.policy.clone();
-        if !p.models_within(&prior_limits) && identity::owner_can_expand_key_models(&c, id)? {
-            prior_limits.allowed_models = None;
-        }
+        prior_limits.allowed_models = None;
+        let mut proposed_limits = p.clone();
+        proposed_limits.allowed_models = None;
+        let other_limits_changed = proposed_limits != prior_limits;
         // Service inheritance must preserve an explicit restriction on this key.
         let service_widening = p.allowed_services.is_none() && row.policy.allowed_services.is_some();
         let legacy_service_escalation=u.policy.allowed_services.is_none() && p.allowed_services.as_ref().is_some_and(|ids| {
@@ -474,14 +477,18 @@ async fn own_update(
         if legacy_service_escalation
             || service_widening
             || p.admin_access
-            || !p.no_broader_than(&prior_limits)
-            || !p.no_broader_than(&safe_policy(&u))
+            || !p.models_within(&account_limits)
+            || (other_limits_changed
+                && (!p.no_broader_than(&prior_limits) || !p.no_broader_than(&account_limits)))
         {
             return Err(forbidden());
         }
         if let Some(parent) = row.parent_key_id {
             let auth = identity::context(&c, parent)?.ok_or_else(forbidden)?;
-            if auth.user_id != u.id || !p.no_broader_than(&auth.effective_policy()) {
+            let mut parent_limits = auth.effective_policy();
+            owner_selected_models = !(p.models_within(&row.policy) && row.policy.models_within(&p));
+            parent_limits.allowed_models = None;
+            if auth.user_id != u.id || (other_limits_changed && !p.no_broader_than(&parent_limits)) {
                 return Err(forbidden());
             }
         }
@@ -491,7 +498,7 @@ async fn own_update(
         identity::validate_name(&v).map_err(invalid)?;
         row.name = v;
     }
-    if let Some(expiry) = body.expires_at {
+    if let Some(expiry) = body.expires_at.filter(|expiry| *expiry != row.expires_at) {
         if expiry.is_some_and(|v| v <= db::now_ms())
             || row
                 .expires_at
@@ -518,6 +525,9 @@ async fn own_update(
     }
     let value = credentials::atomic(&c, || {
         identity::update_key(&c, &row)?;
+        if owner_selected_models {
+            db::settings::set_bool(&c, &identity::owner_model_selection_setting(id), true)?;
+        }
         if body.enabled==Some(false) && was_enabled && !body.revoke {
             db::settings::set(&c,&format!("self_paused_key:{id}"),&u.id.to_string())?;
         }
