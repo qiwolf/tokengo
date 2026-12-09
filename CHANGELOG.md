@@ -1,5 +1,13 @@
 # 更新日志 / Changelog
 
+## v0.34.0-qiwolf.40 — 发行核验中
+
+- 用户可在账号授权内增减名下 KEY 的模型，包括管理员代建、管理员编辑过和委派的 KEY。
+- 自建 OpenAI 兼容图像上游可按渠道启用文生图或编辑，支持模型映射和独立请求超时。
+- 数据库 schema 升至 52。升级保留现有 KEY 及其模型配置。
+
+[版本说明](docs/releases/v0.34.0-qiwolf.40.md) · [验收状态](docs/acceptance-status.md)。
+
 ## v0.34.0-qiwolf.39 — 已正式发行
 
 北京时间 2026-12-09 10:04:07 正式发行。源码 `cbcffbd1cb84`。主分支 CI、发行 CI 和九项公开附件核验通过。[发行收据](docs/acceptance/2026-12-09-qiwolf39-release/README.md)。

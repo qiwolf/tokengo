@@ -1,5 +1,7 @@
 # TokenGo
 
+**新版 v0.34.0-qiwolf.40 正在发行核验。** 用户可在账号授权内管理名下 KEY 的模型。自建 OpenAI 兼容图像上游可按渠道配置。[版本说明](docs/releases/v0.34.0-qiwolf.40.md)。
+
 **当前正式版 [v0.34.0-qiwolf.39](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.39)**。千问 1K、2K 文生图和图像编辑，分别计量参考图和输出图。[版本说明](docs/releases/v0.34.0-qiwolf.39.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf39-release/README.md)。
 
 **上一正式版 [v0.34.0-qiwolf.38](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.38)**。千问单张 1K 文生图、按张结算和计价范围。[版本说明](docs/releases/v0.34.0-qiwolf.38.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf38-release/README.md)。

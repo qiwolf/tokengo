@@ -1,5 +1,7 @@
 # TokenGo
 
+**v0.34.0-qiwolf.40 is undergoing release verification.** Account owners can manage model assignments on their keys, and administrators can configure self-hosted OpenAI-compatible image upstreams per channel. [Release notes](docs/releases/v0.34.0-qiwolf.40.md).
+
 **Current stable release [v0.34.0-qiwolf.39](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.39).** Qwen 1K and 2K image generation and editing with separate input and output image metering. [Release notes](docs/releases/v0.34.0-qiwolf.39.md) · [Release receipt](docs/acceptance/2026-12-09-qiwolf39-release/README.md).
 
 **Previous stable release [v0.34.0-qiwolf.38](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.38).** Qwen single-image 1K generation, per-image settlement, and pricing scope metadata. [Release notes](docs/releases/v0.34.0-qiwolf.38.md) · [Release receipt](docs/acceptance/2026-12-09-qiwolf38-release/README.md).
