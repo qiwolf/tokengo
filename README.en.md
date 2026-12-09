@@ -1,5 +1,7 @@
 # TokenGo
 
+**Release candidate v0.34.0-qiwolf.39.** Qwen text-to-image generation and image editing support 1K and 2K outputs with separate input and output image metering. [Release notes](docs/releases/v0.34.0-qiwolf.39.md).
+
 **Current stable release [v0.34.0-qiwolf.38](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.38).** Qwen single-image 1K generation, per-image settlement, and pricing scope metadata. [Release notes](docs/releases/v0.34.0-qiwolf.38.md) · [Release receipt](docs/acceptance/2026-12-09-qiwolf38-release/README.md).
 
 **Previous stable release: [v0.34.0-qiwolf.36](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.36).** Native vision, automatic Qwen contracts and public model parameters. [Release notes](docs/releases/v0.34.0-qiwolf.36.md) · [Verified receipt](docs/acceptance/2026-12-01-qiwolf36-release/README.md).
