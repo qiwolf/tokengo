@@ -44,8 +44,8 @@ pub fn reserve_units(c:&Connection,user:i64,key:i64,request:i64,attempt:&str,p:&
 pub fn reserve_units_unpriced(c:&Connection,user:i64,key:i64,request:i64,attempt:&str,channel:i64,model:&str,bound_quantity_milli:i64)->Result<i64> {
     reserve_unit_inner(c,user,key,request,attempt,channel,model,"second",bound_quantity_milli,None)
 }
-pub fn reserve_unpriced_image(c: &Connection, user: i64, key: i64, request: i64, attempt: &str, channel: i64, model: &str) -> Result<i64> {
-    reserve_unit_inner(c, user, key, request, attempt, channel, model, "image", 1000, None)
+pub fn reserve_unpriced_image(c: &Connection, user: i64, key: i64, request: i64, attempt: &str, channel: i64, model: &str, bound_quantity_milli: i64) -> Result<i64> {
+    reserve_unit_inner(c, user, key, request, attempt, channel, model, "image", bound_quantity_milli, None)
 }
 fn reserve_unit_inner(c:&Connection,user:i64,key:i64,request:i64,attempt:&str,channel:i64,model:&str,unit:&str,bound:i64,price:Option<&UnitPrice>)->Result<i64> {
     if user<=0||key<=0||channel<=0||attempt.is_empty()||attempt.len()>256||model.trim().is_empty()||model.len()>256||bound<0 {return Err(bad("invalid unit reservation identity"));}

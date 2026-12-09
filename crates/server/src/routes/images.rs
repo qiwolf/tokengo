@@ -1,4 +1,4 @@
-use super::{ApiError, client_ip, proxy::GatewayKey};
+use super::{ApiError, client_ip, openai_images, proxy::GatewayKey};
 use crate::{
     SharedState,
     db::{self, billing, requests},
@@ -24,23 +24,27 @@ pub(super) const EDIT_PATH: &str = "/v1/images/edits";
 pub(super) const SIZE_2K: &str = "2048x2048";
 pub(super) const MAX_REFERENCES: usize = 3;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const EDIT_BODY_LIMIT: usize = MAX_REFERENCES * MAX_IMAGE_BYTES + 128 * 1024;
 
 pub(super) const SIZE: &str = "1024x1024";
 pub(super) const IMAGE_COUNT: u32 = 1;
 
-pub(super) fn supports_source(base_url: &str, model: &str, upstream: &str) -> bool {
+pub(super) fn is_qwen_image_base(base_url: &str) -> bool {
     base_url.trim_end_matches('/') == BASE_URL
+}
+
+pub(super) fn supports_source(base_url: &str, model: &str, upstream: &str) -> bool {
+    is_qwen_image_base(base_url)
         && tokengo_shared::same_model_name(model, MODEL)
         && upstream == MODEL
 }
 
 pub fn router() -> Router<SharedState> {
     Router::new()
+        .merge(openai_images::router())
         .route(PATH, post(generate))
         .route(
             EDIT_PATH,
-            post(edit).layer(DefaultBodyLimit::max(EDIT_BODY_LIMIT)),
+            post(edit).layer(DefaultBodyLimit::max(openai_images::MULTIPART_LIMIT)),
         )
         .route(
             "/api/image-pricing/{channel}",
@@ -113,37 +117,30 @@ fn image_data_url(bytes: &[u8]) -> Result<String, ApiError> {
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
-async fn read_edit(mut multipart: Multipart) -> Result<(ImageRequest, Vec<String>), ApiError> {
+fn read_qwen_edit(
+    parts: Vec<openai_images::Part>,
+) -> Result<(ImageRequest, Vec<String>), ApiError> {
     let mut fields = serde_json::Map::new();
     let mut references = Vec::new();
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|error| ApiError::new(error.status(), "invalid_edit_request", error.body_text()))?
-    {
-        let name = field.name().unwrap_or_default().to_owned();
-        match name.as_str() {
+    for part in parts {
+        match part.name.as_str() {
             "image" | "image[]" => {
                 if references.len() == MAX_REFERENCES {
                     return Err(ApiError::bad_request(
                         "At most three reference images are accepted",
                     ));
                 }
-                let bytes = field.bytes().await.map_err(|error| {
-                    ApiError::new(error.status(), "invalid_edit_request", error.body_text())
-                })?;
-                references.push(image_data_url(&bytes)?);
+                references.push(image_data_url(&part.bytes)?);
             }
             "model" | "prompt" | "n" | "size" | "response_format"
-                if !fields.contains_key(&name) =>
+                if !fields.contains_key(&part.name) =>
             {
-                let value = field.text().await.map_err(|error| {
-                    ApiError::new(error.status(), "invalid_edit_request", error.body_text())
-                })?;
+                let value = std::str::from_utf8(&part.bytes)
+                    .map_err(|_| ApiError::bad_request("Invalid image edit text field"))?;
                 if value.len() > 32 * 1024 {
                     return Err(ApiError::bad_request("Image edit field is too large"));
                 }
-                let value = if name == "n" {
+                let value = if part.name == "n" {
                     json!(
                         value
                             .parse::<u32>()
@@ -152,7 +149,7 @@ async fn read_edit(mut multipart: Multipart) -> Result<(ImageRequest, Vec<String
                 } else {
                     json!(value)
                 };
-                fields.insert(name, value);
+                fields.insert(part.name, value);
             }
             _ => {
                 return Err(ApiError::bad_request(
@@ -170,7 +167,6 @@ async fn read_edit(mut multipart: Multipart) -> Result<(ImageRequest, Vec<String
         .map_err(|_| ApiError::bad_request("Image edit requires a model and prompt"))?;
     Ok((request, references))
 }
-
 fn check_rate_source(state: &SharedState, channel: i64) -> Result<(), ApiError> {
     let conn = state.conn();
     if db::channels::get(&conn, tokengo_shared::ChannelId(channel))?.is_some_and(|row| {
@@ -308,7 +304,7 @@ fn upstream_error() -> ApiError {
     ApiError::new(
         StatusCode::BAD_GATEWAY,
         "image_upstream_error",
-        "Qwen image generation did not return a usable image",
+        "Image upstream did not return a usable image",
     )
 }
 
@@ -357,8 +353,26 @@ async fn generate(
     key: GatewayKey,
     State(state): State<SharedState>,
     headers: HeaderMap,
-    Json(input): Json<ImageRequest>,
+    Json(input): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
+    let model = openai_images::model_name(input["model"].as_str())?.to_owned();
+    if let Some(source) = openai_images::select(&state, &key.auth, &model, PATH)? {
+        return openai_images::forward(
+            key,
+            state,
+            headers,
+            &model,
+            PATH,
+            source,
+            openai_images::Input::Generation(input),
+        )
+        .await;
+    }
+    if model != MODEL {
+        return Err(no_image_source());
+    }
+    let input = serde_json::from_value(input)
+        .map_err(|_| ApiError::bad_request("Invalid Qwen image request"))?;
     forward_image(key, state, headers, input, Vec::new(), PATH).await
 }
 
@@ -368,10 +382,81 @@ async fn edit(
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
-    let (input, references) = read_edit(multipart).await?;
+    let parts = openai_images::parts(multipart).await?;
+    let model = openai_images::model_name(openai_images::text_field(&parts, "model")?)?.to_owned();
+    if let Some(source) = openai_images::select(&state, &key.auth, &model, EDIT_PATH)? {
+        return openai_images::forward(
+            key,
+            state,
+            headers,
+            &model,
+            EDIT_PATH,
+            source,
+            openai_images::Input::Edit(parts),
+        )
+        .await;
+    }
+    if model != MODEL {
+        return Err(no_image_source());
+    }
+    let (input, references) = read_qwen_edit(parts)?;
     forward_image(key, state, headers, input, references, EDIT_PATH).await
 }
 
+fn no_image_source() -> ApiError {
+    ApiError::not_found("No active authorized image source is configured")
+}
+
+pub(super) async fn acquire_source(
+    state: &SharedState,
+    channel: &Channel,
+    credential: Option<&db::provider_pool::CredentialRef>,
+) -> Result<
+    (
+        crate::state::ChannelPermit,
+        Option<crate::state::ChannelPermit>,
+    ),
+    ApiError,
+> {
+    let channel = state
+        .channel_gate(channel.id.0, channel.max_concurrent)
+        .ok_or_else(|| ApiError::internal("Image channel concurrency unavailable"))?;
+    let credential = credential
+        .map(|c| {
+            state
+                .credential_gate(c.id, c.max_concurrent)
+                .ok_or_else(|| ApiError::internal("Image credential concurrency unavailable"))
+        })
+        .transpose()?;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let channel = channel.acquire_owned().await?;
+        let credential = match credential {
+            Some(gate) => Some(gate.acquire_owned().await?),
+            None => None,
+        };
+        Ok::<_, ()>((channel, credential))
+    })
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "source_busy",
+            "Image source busy",
+        )
+    })?
+    .map_err(|_| ApiError::internal("Image source concurrency unavailable"))
+}
+
+pub(super) fn check_quota(auth: &db::identity::AuthContext) -> Result<(), ApiError> {
+    if auth.effective_policy().tpm.is_some() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "image_tpm_unsupported",
+            "Image generation cannot measure token quotas",
+        ));
+    }
+    Ok(())
+}
 async fn forward_image(
     key: GatewayKey,
     state: SharedState,
@@ -384,35 +469,10 @@ async fn forward_image(
     let body = input.native_body(&references)?;
     let _admission = crate::admission::acquire_request_only(state.clone(), &key.auth)?;
     let selected = source(&state, &key.auth, &input, reference_count)?;
-    let channel = state
-        .channel_gate(selected.channel.id.0, selected.channel.max_concurrent)
-        .ok_or_else(|| ApiError::internal("Image channel concurrency unavailable"))?;
-    let credential = state
-        .credential_gate(selected.credential.id, selected.credential.max_concurrent)
-        .ok_or_else(|| ApiError::internal("Image credential concurrency unavailable"))?;
-    let (_channel, _credential) = tokio::time::timeout(Duration::from_secs(60), async {
-        let channel = channel.acquire_owned().await?;
-        let credential = credential.acquire_owned().await?;
-        Ok::<_, ()>((channel, credential))
-    })
-    .await
-    .map_err(|_| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "source_busy",
-            "Image source busy",
-        )
-    })?
-    .map_err(|_| ApiError::internal("Image source concurrency unavailable"))?;
+    let _permits = acquire_source(&state, &selected.channel, Some(&selected.credential)).await?;
     let auth = db::identity::context(&state.conn(), key.auth.key_id)?
         .ok_or_else(|| ApiError::unauthorized("Key no longer active"))?;
-    if auth.effective_policy().tpm.is_some() {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "image_tpm_unsupported",
-            "Image generation cannot measure token quotas",
-        ));
-    }
+    check_quota(&auth)?;
     let source = source(&state, &auth, &input, reference_count)?;
     if source.channel.id != selected.channel.id
         || source.credential != selected.credential
@@ -438,13 +498,21 @@ async fn forward_image(
     let mut tracking = track_request(
         state.clone(),
         &auth,
-        &source,
         &headers,
         path,
-        reference_count,
+        TrackedSource {
+            channel: &source.channel,
+            model: MODEL,
+            upstream_model: MODEL,
+            price: source.price.as_ref(),
+            component_rates: source.component_rates,
+            reference_count,
+            expected_outputs: i64::from(IMAGE_COUNT),
+            protocol: "qwen_native",
+        },
     )?;
     tracking.dispatched = true;
-    let mut response = client
+    let response = client
         .execute(outgoing)
         .await
         .map_err(|_| upstream_error())?;
@@ -453,14 +521,7 @@ async fn forward_image(
         tracking.finish(None, "upstream_error");
         return Err(upstream_error());
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| upstream_error())? {
-        if bytes.len().saturating_add(chunk.len()) > 1024 * 1024 {
-            return Err(upstream_error());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let result: Value = serde_json::from_slice(&bytes).map_err(|_| upstream_error())?;
+    let result = read_image_response(response, 1024 * 1024).await?;
     let url = result_url(&result).ok_or_else(upstream_error)?;
     tracking.finish(
         measured_counts(&result, input.is_2k(), reference_count),
@@ -471,22 +532,55 @@ async fn forward_image(
     ))
 }
 
-fn track_request(
+pub(super) async fn read_image_response(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Value, ApiError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| upstream_error())? {
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
+            return Err(upstream_error());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| upstream_error())
+}
+
+pub(super) struct TrackedSource<'a> {
+    pub channel: &'a Channel,
+    pub model: &'a str,
+    pub upstream_model: &'a str,
+    pub price: Option<&'a billing::UnitPrice>,
+    pub component_rates: Option<billing::ImageRateSnapshot>,
+    pub reference_count: usize,
+    pub expected_outputs: i64,
+    pub protocol: &'a str,
+}
+
+pub(super) fn track_request(
     state: SharedState,
     auth: &db::identity::AuthContext,
-    source: &Source,
     headers: &HeaderMap,
     path: &str,
-    reference_count: usize,
+    source: TrackedSource<'_>,
 ) -> Result<Tracking, ApiError> {
+    let reference_count = source.reference_count;
     let conn = state.conn();
     let start = db::now_ms();
-    let request = requests::start(&conn, path, MODEL, client_ip(headers).as_deref(), false)?;
+    let request = requests::start(
+        &conn,
+        path,
+        source.model,
+        client_ip(headers).as_deref(),
+        false,
+    )?;
     let mut tracking = Tracking {
         state: state.clone(),
         request,
         start,
         channel: source.channel.id.0,
+        model: source.model.into(),
+        upstream_model: source.upstream_model.into(),
         reservation: None,
         dispatched: false,
         status: None,
@@ -508,7 +602,7 @@ fn track_request(
                 request,
                 &attempt,
                 price,
-                1000,
+                source.expected_outputs * 1000,
             ),
             None => billing::reserve_unpriced_image(
                 &conn,
@@ -517,7 +611,8 @@ fn track_request(
                 request,
                 &attempt,
                 source.channel.id.0,
-                MODEL,
+                source.model,
+                source.expected_outputs * 1000,
             ),
         }
         .map_err(|e| match e {
@@ -527,12 +622,18 @@ fn track_request(
             e => e.into(),
         })?,
     );
-    let provenance = json!({
+    let mut provenance = json!({
         "kind": if reference_count == 0 { "image_generation" } else { "image_edit" },
         "size": if source.component_rates.is_some_and(|rates| rates.width == 2048) { SIZE_2K } else { SIZE },
-        "channel_name": source.channel.name, "upstream_model": MODEL,
+        "channel_name": source.channel.name, "upstream_model": source.upstream_model, "image_protocol": source.protocol,
         "image_rates":source.component_rates,
     });
+    if source.protocol == "openai" {
+        provenance
+            .as_object_mut()
+            .expect("snapshot is an object")
+            .remove("size");
+    }
     if let Some(rates) = source.component_rates {
         let (_, _, estimate) = rates.charges(reference_count as i64, i64::from(IMAGE_COUNT))?;
         conn.execute(
@@ -551,20 +652,22 @@ fn track_request(
     Ok(tracking)
 }
 
-struct Tracking {
+pub(super) struct Tracking {
     state: SharedState,
     request: i64,
     start: i64,
     channel: i64,
+    model: String,
+    upstream_model: String,
     reservation: Option<i64>,
-    dispatched: bool,
-    status: Option<u16>,
+    pub dispatched: bool,
+    pub status: Option<u16>,
     finished: bool,
     component_pricing: bool,
 }
 
 impl Tracking {
-    fn finish(&mut self, counts: Option<(i64, i64)>, outcome: &str) {
+    pub(super) fn finish(&mut self, counts: Option<(i64, i64)>, outcome: &str) {
         self.finished = true;
         if let Some(id) = self.reservation.take() {
             let settlement = if self.component_pricing {
@@ -591,8 +694,8 @@ impl Tracking {
                     request_id: self.request,
                     ordinal: 1,
                     channel_id: self.channel,
-                    model_name: MODEL.into(),
-                    upstream_model: MODEL.into(),
+                    model_name: self.model.clone(),
+                    upstream_model: self.upstream_model.clone(),
                     outcome: outcome.into(),
                     http_status: self.status,
                     duration_ms: elapsed,
@@ -625,7 +728,7 @@ impl Tracking {
                 .into(),
                 streamed: false,
                 error: None,
-                served_model: Some(MODEL.into()),
+                served_model: Some(self.model.clone()),
                 error_code: (!success).then(|| outcome.into()),
             }));
     }

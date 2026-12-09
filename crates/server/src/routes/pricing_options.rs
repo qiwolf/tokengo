@@ -31,6 +31,8 @@ pub(super) struct PricingOption {
     pub automatic_settlement_scope: Option<ImageSettlementScope>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub automatic_settlement_scopes: Vec<ImageSettlementScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_upstream: Option<super::openai_images::Config>,
     pub limits_discovery:Option<serde_json::Value>,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -159,6 +161,17 @@ pub(super) fn for_mapping(
             automatic_settlement_scopes.push(ImageSettlementScope { size: super::images::SIZE_2K, ..scope.clone() });
         }
     }
+    let image_upstream = if task_type == "image"
+        && !super::images::is_qwen_image_base(&source.base_url)
+        && super::openai_images::valid_base(&source.base_url)
+    {
+        let config = super::openai_images::load(c, channel.0)?;
+        config.enabled().then_some(config)
+    } else {
+        None
+    };
+    let automatic_settlement = automatic_settlement || (image_upstream.is_some()
+        && db::billing::unit_price(c, &mapping.model, channel.0)?.is_some_and(|price| price.unit == "image"));
     // OAuth binding is the effective source bound for OAuth traffic. Source-wide
     // protocol limits must not silently override that independent account config.
     let oauth:Option<(Option<i64>,Option<i64>)>=c.query_row("SELECT max_input_tokens,max_output_tokens FROM oauth_channel_bindings WHERE channel_id=?1",[channel.0],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
@@ -223,7 +236,7 @@ pub(super) fn for_mapping(
     }
     if matches!(task_type.as_str(),"embeddings"|"rerank") {output=Some(0);output_source=Some("non_generation_model");}
     if input.is_none(){input_source=None;}if output.is_none(){output_source=None;}
-    Ok(PricingOption{channel_id:channel.0,model:tokengo_shared::normalize_model_name(&mapping.model),upstream:crate::model_registry::upstream(mapping).into(),task_type,task_source,pricing_kind:pricing_kind.into(),allowed_pricing_kinds,recommended_unit,allowed_units,max_input_tokens:input,max_output_tokens:output,input_usage_reference:input,output_usage_reference:output,quantity_usage_references,quantity_reference_sources,max_audio_seconds:None,input_bound_source:input_source,output_bound_source:output_source,automatic_settlement,automatic_settlement_scope,automatic_settlement_scopes,limits_discovery})
+    Ok(PricingOption{channel_id:channel.0,model:tokengo_shared::normalize_model_name(&mapping.model),upstream:crate::model_registry::upstream(mapping).into(),task_type,task_source,pricing_kind:pricing_kind.into(),allowed_pricing_kinds,recommended_unit,allowed_units,max_input_tokens:input,max_output_tokens:output,input_usage_reference:input,output_usage_reference:output,quantity_usage_references,quantity_reference_sources,max_audio_seconds:None,input_bound_source:input_source,output_bound_source:output_source,automatic_settlement,automatic_settlement_scope,automatic_settlement_scopes,image_upstream,limits_discovery})
 }
 pub(super) fn list(c:&Connection)->db::Result<Vec<PricingOption>> {
     let mut out=Vec::new();
