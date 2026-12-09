@@ -121,16 +121,19 @@ fn source_options(channels:&[(i64,String)],services:&[Value],current:&[Value])->
     options
 }
 fn revoke_service(policy:&mut Value,id:i64){if let Some(ids)=policy["allowed_services"].as_array_mut(){ids.retain(|v|v.as_i64()!=Some(id));}}
-pub fn inherit_policy(mut p: Value, parent: &Value) -> Value {
-    for field in [
-        "allowed_models",
-        "allowed_channels",
-        "rpm",
-        "tpm",
-        "max_concurrent",
-    ] {
-        if p[field].is_null() {
+pub fn inherit_policy(mut p: Value, parent: &Value, original: Option<&Value>) -> Value {
+    for field in ["allowed_models", "allowed_channels"] {
+        if p[field].is_null() && original.is_none_or(|policy| !policy[field].is_null()) {
             p[field] = parent[field].clone();
+        }
+    }
+    // Creation keeps the existing defaults. On edit, an empty rate limit
+    // keeps following the current account and parent KEY limits.
+    if original.is_none() {
+        for field in ["rpm", "tpm", "max_concurrent"] {
+            if p[field].is_null() {
+                p[field] = parent[field].clone();
+            }
         }
     }
     p["admin_access"] = json!(false);
@@ -268,11 +271,22 @@ mod tests {
     #[test]
     fn self_service_inherits_limits_without_widening_or_erasing_empty_acl() {
         let parent = json!({"allowed_models":["hidden"],"allowed_channels":[],"rpm":3,"tpm":null,"max_concurrent":2});
-        let child = inherit_policy(default_policy(), &parent);
+        let child = inherit_policy(default_policy(), &parent, None);
         assert_eq!(child["allowed_models"], json!(["hidden"]));
         assert_eq!(child["allowed_channels"], json!([]));
         assert_eq!(child["rpm"], 3);
         assert_eq!(child["admin_access"], false);
+        let original = default_policy();
+        let edited = inherit_policy(original.clone(), &parent, Some(&original));
+        assert!(edited["allowed_models"].is_null());
+        assert!(edited["allowed_channels"].is_null());
+        let explicit = json!({"allowed_models":["hidden"],"allowed_channels":[1]});
+        let changed = inherit_policy(default_policy(), &parent, Some(&explicit));
+        assert_eq!(changed["allowed_models"], parent["allowed_models"]);
+        assert_eq!(changed["allowed_channels"], json!([]));
+        for field in ["rpm", "tpm", "max_concurrent"] {
+            assert!(edited[field].is_null(), "{field} must stay inherited after an edit");
+        }
     }
     #[test]
     fn consumption_summary_does_not_reapply_legacy_limits_or_freezes() {
@@ -368,10 +382,10 @@ mod tests {
         old["rpm"]=json!(8);assert!(validate(&old).is_ok());assert!(old["allowed_services"].is_null());
         assert_eq!(new_user_policy()["allowed_services"],json!([]));
         let mut parent=default_policy(); parent["allowed_services"]=json!([3,5]);
-        let inherited=inherit_policy(default_policy(),&parent);
+        let inherited=inherit_policy(default_policy(),&parent,None);
         assert!(inherited["allowed_services"].is_null(),"Key inheritance must remain dynamic, not become an explicit service grant");
         let mut child=default_policy();child["allowed_services"]=json!([]);
-        assert_eq!(inherit_policy(child,&parent)["allowed_services"],json!([]));
+        assert_eq!(inherit_policy(child,&parent,None)["allowed_services"],json!([]));
         for invalid in [json!([0]),json!([-1]),json!(["3"]),json!("all")] {old["allowed_services"]=invalid;assert!(validate(&old).is_err());}
     }
     #[test]
@@ -396,7 +410,7 @@ mod tests {
         assert_eq!(p,original,"listing sources cannot grant them or change model/service ACLs");
         p["allowed_channels"]=Value::Null;let original=p.clone();
         assert_eq!(source_options(&channels,&services,&[]).len(),3);assert_eq!(p,original);assert!(p["allowed_channels"].is_null());
-        assert!(inherit_policy(p,&default_policy())["allowed_services"].as_array().is_some_and(|ids|ids==&vec![json!(11)]));
+        assert!(inherit_policy(p,&default_policy(),None)["allowed_services"].as_array().is_some_and(|ids|ids==&vec![json!(11)]));
     }
 
 }

@@ -208,13 +208,21 @@ pub fn KeyManager(
         if busy.get_untracked() {
             return;
         }
+        let original = selected.get_untracked();
+        let id = original.as_ref().and_then(|k| k["id"].as_i64());
         let result = (|| -> Result<Value, String> {
             policy::validate(&draft.get_untracked())?;
             if name.get_untracked().trim().is_empty() {
                 return Err("请填写密钥名称。".into());
             }
             let exp = policy::expiry_value(&expiry.get_untracked())?;
-            let v = json!({"name":name.get_untracked().trim(),"policy":if personal{policy::inherit_policy(draft.get_untracked(),&base.get_untracked())}else{draft.get_untracked()},"expires_at":exp});
+            let draft = draft.get_untracked();
+            let saved_policy = if personal {
+                policy::inherit_policy(draft, &base.get_untracked(), original.as_ref().map(|key| &key["policy"]))
+            } else {
+                draft
+            };
+            let v = json!({"name": name.get_untracked().trim(), "policy": saved_policy, "expires_at": exp});
             Ok(v)
         })();
         let body = match result {
@@ -224,7 +232,6 @@ pub fn KeyManager(
                 return;
             }
         };
-        let id = selected.get_untracked().and_then(|k| k["id"].as_i64());
         let owner_id = owner.get_untracked();
         let token = generation.get_untracked();
         if !personal && owner_id.is_none() {
@@ -528,12 +535,12 @@ mod tests {
         let draft=new_key_policy(parent.clone(),true);
         assert!(draft["allowed_models"].is_null());
         assert!(draft["allowed_services"].is_null());
-        let saved=policy::inherit_policy(draft,&parent);
+        let saved=policy::inherit_policy(draft,&parent,None);
         assert_eq!(saved["allowed_models"],parent["allowed_models"]);
         assert_eq!(saved["allowed_channels"],json!([]));
         assert_eq!(new_key_policy(parent.clone(),false),parent);
         parent["allowed_models"]=json!([]);
-        assert_eq!(policy::inherit_policy(new_key_policy(parent.clone(),true),&parent)["allowed_models"],json!([]));
+        assert_eq!(policy::inherit_policy(new_key_policy(parent.clone(),true),&parent,None)["allowed_models"],json!([]));
     }
 
 }

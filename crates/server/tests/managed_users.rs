@@ -213,7 +213,7 @@ async fn unified_creation_is_atomic_and_login_and_self_service_work() {
 }
 
 #[tokio::test]
-async fn self_service_enforces_csrf_scope_and_only_narrows_keys() {
+async fn self_service_enforces_csrf_scope_and_account_rate_limits() {
     let f = Fixture::new();
     for name in ["alice", "bob"] {
         let (s,v,_)=f.admin("POST","/api/managed-users",json!({"username":name,"display_name":name,"password":PASSWORD,"policy":{"allowed_models":["a"],"rpm":10}})).await;
@@ -324,7 +324,7 @@ async fn self_service_enforces_csrf_scope_and_only_narrows_keys() {
             None,
             true,
             None,
-            json!({"policy":{"allowed_models":["a"],"rpm":8}})
+            json!({"policy":{"allowed_models":["a"],"rpm":11}})
         )
         .await
         .0,
@@ -1299,7 +1299,7 @@ async fn owner_can_edit_models_on_any_key_including_admin_created_or_edited_keys
     for policy in [
         json!({"allowed_models":["outside"],"rpm":4}),
         json!({"allowed_models":null,"rpm":4}),
-        json!({"allowed_models":["b"],"rpm":8}),
+        json!({"allowed_models":["b"],"rpm":11}),
     ] {
         let (status, response, _) = f.req("PATCH", &own, Some(&cookie), None, true, None,
             json!({"policy":policy})).await;
@@ -1356,14 +1356,77 @@ async fn account_owner_can_set_delegated_key_models_without_bypassing_ancestor_l
     let (_, cookie) = f.login("delegated-models", PASSWORD).await;
     let path = format!("/api/account/keys/{child_id}");
 
+    // A rate-only edit must preserve the administrator-configured inherited model list.
+    assert_eq!(f.admin("PATCH",&format!("/api/vkeys/{child_id}"),
+        json!({"policy":{"allowed_models":null,"rpm":5}})).await.0, StatusCode::OK);
+    let (status, updated, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
+        json!({"policy":{"allowed_models":null,"rpm":4}})).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert!(updated["key"]["policy"]["allowed_models"].is_null());
+    let effective = f.state.authenticate_context(child_secret.clone()).await.unwrap().effective_policy();
+    assert_eq!(effective.allowed_models, Some(vec!["a".to_owned()]));
+
     let (status, updated, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
         json!({"policy":{"allowed_models":["b"],"rpm":5}})).await;
     assert_eq!(status, StatusCode::OK, "{updated}");
     let effective = f.state.authenticate_context(child_secret.clone()).await.unwrap().effective_policy();
     assert_eq!(effective.allowed_models, Some(vec!["b".to_owned()]));
     assert_eq!(effective.rpm, Some(5));
+    let (status, updated, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
+        json!({"policy":{"allowed_models":["b"],"rpm":null}})).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert!(updated["key"]["policy"]["rpm"].is_null());
+    let effective = f.state.authenticate_context(child_secret.clone()).await.unwrap().effective_policy();
+    assert_eq!(effective.rpm, Some(5));
+    let (status, denied, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
+        json!({"policy":{"allowed_models":["b"],"rpm":6}})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
 
     assert_eq!(f.admin("PATCH",&format!("/api/vkeys/{parent_id}"),
         json!({"enabled":false})).await.0, StatusCode::OK);
     assert!(f.state.authenticate_context(child_secret).await.is_none());
+}
+
+#[tokio::test]
+async fn account_owner_can_remove_and_restore_key_rate_limits() {
+    let f = Fixture::new();
+    for (name, account_rpm) in [("rate-unbounded", None), ("rate-bounded", Some(900))] {
+        let (status, user, _) = f.admin("POST", "/api/managed-users", json!({
+            "username":name, "display_name":name, "password":PASSWORD,
+            "policy":{"rpm":account_rpm,"tpm":12000,"max_concurrent":8}
+        })).await;
+        assert_eq!(status, StatusCode::OK, "{user}");
+        let user_id = user["user"]["id"].as_i64().unwrap();
+        let (status, created, _) = f.admin("POST", &format!("/api/users/{user_id}/keys"), json!({
+            "name":"rate-limits","policy":{"rpm":600,"tpm":3000,"max_concurrent":2}
+        })).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let id = created["key"]["id"].as_i64().unwrap();
+        let secret = created["secret"].as_str().unwrap().to_owned();
+        let (_, cookie) = f.login(name, PASSWORD).await;
+        let path = format!("/api/account/keys/{id}");
+
+        let (status, response, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
+            json!({"policy":{"rpm":null,"tpm":null,"max_concurrent":null}})).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {response}");
+        let (status, response, _) = f.req("GET","/api/account/keys",Some(&cookie),None,false,None,json!(null)).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        let saved = &response["keys"][0]["policy"];
+        for field in ["rpm", "tpm", "max_concurrent"] {
+            assert!(saved[field].is_null(), "{field}: {saved}");
+        }
+        let effective = f.state.authenticate_context(secret.clone()).await.unwrap().effective_policy();
+        assert_eq!((effective.rpm, effective.tpm, effective.max_concurrent), (account_rpm, Some(12000), Some(8)));
+
+        let (status, response, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
+            json!({"policy":{"rpm":600,"tpm":3000,"max_concurrent":2}})).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        let (status, response, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
+            json!({"policy":{"rpm":700,"tpm":4000,"max_concurrent":3}})).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["key"]["policy"]["rpm"], 700);
+        let (status, response, _) = f.req("PATCH",&path,Some(&cookie),None,true,None,
+            json!({"policy":{"rpm":700,"tpm":12001,"max_concurrent":3}})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+    }
 }

@@ -157,7 +157,7 @@ print("会话已撤销，再次访问返回401")
 | POST /api/managed-users/{id}/login-credential | `{username,password,display_name?}`；仅为尚无凭证的历史用户补登录，不重挂既有账号 | `{user}` |
 | GET /api/account/keys | 从普通Cookie会话推导owner，返回本人Key/历史费用摘要/安全策略/获准可见模型/32把上限 | `{keys,policy,budget,models,max_active_keys}` |
 | POST /api/account/keys | `{name,policy?,expires_at?,limit_micro?}`；顶级Key归属当前user，不要求先有VKey；事务内检查活动Key数 | `{key,secret}`；同时加密留存，可通过显示接口再次读取 |
-| PATCH /api/account/keys/{id} | `{name?,policy?,enabled?,expires_at?,limit_micro?,revoke?}`；可在账号授权内增减本人名下 Key 的模型。Key 的其余权限延续原有收紧规则；允许暂停、撤销及恢复自己暂停的未到期Key，恢复须通过祖先有效性和活动Key数量检查；不能恢复管理员停用或已撤销的Key | `{key}` |
+| PATCH /api/account/keys/{id} | `{name?,policy?,enabled?,expires_at?,limit_micro?,revoke?}`；可在账号授权内增减本人名下 Key 的模型。可在账号及父 Key 的上限内调整 RPM、TPM 和最大并发，留空时动态继承。Key 的其余权限延续原有收紧规则；允许暂停、撤销及恢复自己暂停的未到期Key，恢复须通过祖先有效性和活动Key数量检查；不能恢复管理员停用或已撤销的Key | `{key}` |
 | DELETE /api/account/keys/{id} | 撤销本人Key；非本人404；已撤销不能复活 | `{key}` |
 | POST /api/account/keys/{id}/delete | 本人浏览器会话+CSRF；可删除已停用、本人暂停或已撤销Key；删除时原子永久撤销；仍启用且未撤销409，跨用户404；幂等且保留历史 | `{key,deleted:true,id}` |
 | POST /api/vkeys/{id}/delete | 管理授权；可删除已停用、本人暂停或已撤销Key；删除时原子永久撤销；仍启用且未撤销409；首次写key.delete审计，重复幂等 | `{key,deleted:true,id}` |

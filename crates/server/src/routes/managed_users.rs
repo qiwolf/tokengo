@@ -303,6 +303,34 @@ fn safe_policy(u: &identity::User) -> Policy {
     p.admin_access = false;
     p
 }
+fn without_models_and_rate_limits(policy: &Policy) -> Policy {
+    Policy {
+        allowed_models: None,
+        rpm: None,
+        tpm: None,
+        max_concurrent: None,
+        ..policy.clone()
+    }
+}
+
+fn rate_limit_changes_within(proposed: &Policy, current: &Policy, ceiling: &Policy) -> bool {
+    fn allowed<T: Ord>(proposed: Option<T>, current: Option<T>, ceiling: Option<T>) -> bool {
+        // An omitted KEY limit inherits the enclosing rate cap at admission.
+        proposed == current || proposed.is_none_or(|value| ceiling.is_none_or(|cap| value <= cap))
+    }
+    allowed(proposed.rpm, current.rpm, ceiling.rpm)
+        && allowed(proposed.tpm, current.tpm, ceiling.tpm)
+        && allowed(proposed.max_concurrent, current.max_concurrent, ceiling.max_concurrent)
+}
+
+fn rate_limit_above_scope() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::FORBIDDEN,
+        "policy_broadening",
+        "限流设置不能超过账号或父密钥的上限",
+    )
+}
+
 async fn own_services(browser: Browser, State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
     let c=state.conn();let u=owner(&browser,&c)?;
     Ok(Json(json!({"services":db::passthrough::services_for_user(&c,u.id)?,"policy":safe_policy(&u)})))
@@ -464,11 +492,10 @@ async fn own_update(
     if let Some(p) = body.policy {
         p.validate().map_err(invalid)?;
         let account_limits = safe_policy(&u);
-        let mut prior_limits = row.policy.clone();
-        prior_limits.allowed_models = None;
-        let mut proposed_limits = p.clone();
-        proposed_limits.allowed_models = None;
-        let other_limits_changed = proposed_limits != prior_limits;
+        let models_changed = !(p.models_within(&row.policy) && row.policy.models_within(&p));
+        let prior_restrictions = without_models_and_rate_limits(&row.policy);
+        let proposed_restrictions = without_models_and_rate_limits(&p);
+        let restrictions_changed = proposed_restrictions != prior_restrictions;
         // Service inheritance must preserve an explicit restriction on this key.
         let service_widening = p.allowed_services.is_none() && row.policy.allowed_services.is_some();
         let legacy_service_escalation=u.policy.allowed_services.is_none() && p.allowed_services.as_ref().is_some_and(|ids| {
@@ -477,19 +504,28 @@ async fn own_update(
         if legacy_service_escalation
             || service_widening
             || p.admin_access
-            || !p.models_within(&account_limits)
-            || (other_limits_changed
-                && (!p.no_broader_than(&prior_limits) || !p.no_broader_than(&account_limits)))
+            || (models_changed && !p.models_within(&account_limits))
+            || (restrictions_changed
+                && (!proposed_restrictions.no_broader_than(&prior_restrictions)
+                    || !proposed_restrictions.no_broader_than(&without_models_and_rate_limits(&account_limits))))
         {
             return Err(forbidden());
         }
+        if !rate_limit_changes_within(&p, &row.policy, &account_limits) {
+            return Err(rate_limit_above_scope());
+        }
         if let Some(parent) = row.parent_key_id {
             let auth = identity::context(&c, parent)?.ok_or_else(forbidden)?;
-            let mut parent_limits = auth.effective_policy();
-            owner_selected_models = !(p.models_within(&row.policy) && row.policy.models_within(&p));
-            parent_limits.allowed_models = None;
-            if auth.user_id != u.id || (other_limits_changed && !p.no_broader_than(&parent_limits)) {
+            let parent_limits = auth.effective_policy();
+            owner_selected_models = models_changed;
+            if auth.user_id != u.id
+                || (restrictions_changed
+                    && !proposed_restrictions.no_broader_than(&without_models_and_rate_limits(&parent_limits)))
+            {
                 return Err(forbidden());
+            }
+            if !rate_limit_changes_within(&p, &row.policy, &parent_limits) {
+                return Err(rate_limit_above_scope());
             }
         }
         row.policy = p;

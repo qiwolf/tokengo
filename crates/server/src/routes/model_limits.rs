@@ -1,5 +1,5 @@
 //! Source-authenticated catalog declarations, kept separate from administrator overrides.
-use super::{admin::PanelAuth,ApiError};
+use super::{accounts::RootGrant,ApiError};
 use crate::{db,SharedState};
 use axum::{extract::{Path,State},http::StatusCode,routing::post,Json,Router};
 use rusqlite::{Connection,OptionalExtension};
@@ -86,7 +86,42 @@ pub(crate) fn effective_context_for_request(c:&Connection,channel:i64,model:&str
  let output=supplier.max_output_tokens.or(documented.and_then(|v|v.total_output_reservation.checked_mul(choices)));
  Ok(input.zip(output).filter(|(input,output)|*input>0&&*output>0))
 }
-async fn discover(_auth:PanelAuth,State(state):State<SharedState>,Path(id):Path<i64>,payload:Result<Json<DiscoverInput>,axum::extract::rejection::JsonRejection>)->Result<Json<Value>,ApiError>{
+fn persist_declaration(c: &Connection, grant: &RootGrant, stored: &Stored) -> Result<(), ApiError> {
+    let tx = c.unchecked_transaction().map_err(db::DbError::from)?;
+    if !grant.valid(&tx)? {
+        return Err(ApiError::unauthorized("Administrator session is no longer valid"));
+    }
+    let declaration = &stored.declaration;
+    let id = declaration.channel_id;
+    let current = db::channels::get(&tx, ChannelId(id))?;
+    let generation: Option<i64> = tx.query_row(
+        "SELECT binding_generation FROM channels WHERE id=?1", [id], |row| row.get(0),
+    ).optional().map_err(db::DbError::from)?;
+    let mapping_matches = current.as_ref().is_some_and(|row| row.models.iter().any(|m|
+        m.enabled && same_model_name(&m.model, &declaration.model)
+            && crate::model_registry::upstream(m) == declaration.upstream_model));
+    if generation != Some(stored.binding_generation)
+        || crate::reasoning_capabilities::fingerprint(&tx, id)? != stored.identity
+        || !mapping_matches
+    {
+        return Err(ApiError::new(StatusCode::CONFLICT, "source_changed",
+            "Source credentials, mapping or protocol changed during discovery; refresh and retry"));
+    }
+    let encoded = serde_json::to_string(stored)
+        .map_err(|_| ApiError::internal("Discovery serialization failed"))?;
+    db::settings::set(&tx, &cache_key(id, &declaration.model), &encoded)?;
+    db::identity::audit(&tx, None, "source.limits_discovered", "channel", id, json!({
+        "model": declaration.model,
+        "upstream_model": declaration.upstream_model,
+        "status": declaration.status,
+        "source_url": declaration.source_url,
+        "discovered_at_ms": declaration.discovered_at_ms,
+    }))?;
+    tx.commit().map_err(db::DbError::from)?;
+    Ok(())
+}
+
+async fn discover(grant:RootGrant,State(state):State<SharedState>,Path(id):Path<i64>,payload:Result<Json<DiscoverInput>,axum::extract::rejection::JsonRejection>)->Result<Json<Value>,ApiError>{
  let Json(input)=payload.map_err(|_|ApiError::bad_request("Invalid limit discovery body; model is required"))?;
  if input.model.trim().is_empty()||input.model.len()>256{return Err(ApiError::bad_request("Select an enabled model on this source"));}
  {
@@ -107,25 +142,72 @@ async fn discover(_auth:PanelAuth,State(state):State<SharedState>,Path(id):Path<
  let raw:Value=serde_json::from_str(&body).map_err(|_|ApiError::new(StatusCode::BAD_GATEWAY,"limits_discovery_format","Source did not return a JSON model catalog; no configuration was changed"))?;
  let (matched,limits)=declarations(&raw,&upstream);let declared=limits.max_input_tokens.is_some()||limits.max_output_tokens.is_some();
  let declaration=Declaration{channel_id:id,model:model.clone(),upstream_model:upstream.clone(),limits,source_url,discovered_at_ms:db::now_ms(),status:if declared{"supplier_declared"}else{"not_declared"}.into(),model_matched:matched,note:if declared{"Supplier catalog declaration; administrator values remain editable and take precedence. Not a measured hard-limit test."}else{"The selected model's input/output limits were not declared in this source catalog; enter confirmed values manually."}.into()};
- {
-  let c=state.conn();let current=db::channels::get(&c,ChannelId(id))?;let current_generation:Option<i64>=c.query_row("SELECT binding_generation FROM channels WHERE id=?1",[id],|r|r.get(0)).optional().map_err(db::DbError::from)?;
-  if current_generation!=Some(generation)||crate::reasoning_capabilities::fingerprint(&c,id)?!=ready.source_identity||!current.as_ref().is_some_and(|row|row.models.iter().any(|m|m.enabled&&same_model_name(&m.model,&model)&&crate::model_registry::upstream(m)==upstream)){
-   return Err(ApiError::new(StatusCode::CONFLICT,"source_changed","Source credentials, mapping or protocol changed during discovery; refresh and retry"));
-  }
-  let stored=Stored{identity:ready.source_identity,binding_generation:generation,declaration:declaration.clone()};
-  let encoded=serde_json::to_string(&stored).map_err(|_|ApiError::internal("Discovery serialization failed"))?;
-  db::accounts::atomic(&c,||{
-   db::settings::set(&c,&cache_key(id,&model),&encoded)?;
-   db::identity::audit(&c,None,"source.limits_discovered","channel",id,json!({"model":model,"upstream_model":upstream,"status":declaration.status,"source_url":declaration.source_url,"discovered_at_ms":declaration.discovered_at_ms}))?;
-   Ok(())
-  })?;
- }
+ let stored = Stored{identity:ready.source_identity,binding_generation:generation,declaration:declaration.clone()};
+ persist_declaration(&state.conn(), &grant, &stored)?;
  let mut response=serde_json::to_value(declaration).map_err(|_|ApiError::internal("Discovery serialization failed"))?;response["persisted"]=true.into();Ok(Json(response))
 }
 
 #[cfg(test)]
 mod tests {
  use super::*;
+
+ #[tokio::test]
+ async fn discovery_persistence_rejects_revoked_admin_grants() {
+  use axum::{extract::FromRequestParts, http::Request};
+  let dir = std::env::temp_dir().join(format!("limits-grants-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir_all(&dir).unwrap();
+  let state = crate::AppState::init(crate::Config {
+   db_path: dir.join("db"),
+   master_key_path: dir.join("master").to_string_lossy().into_owned(),
+   ..Default::default()
+  }).unwrap();
+  let (channel, cookie, bearer) = {
+   let c = state.conn();
+   db::sessions::set_panel_hash(&c, "fixture-only").unwrap();
+   let root = db::accounts::root(&c).unwrap().unwrap();
+   let cookie = db::accounts::create_session(&c, &root).unwrap();
+   let bearer = db::sessions::create_session(&c, None).unwrap();
+   let channel = db::channels::create(&c, &db::channels::NewChannel {
+    name:"fixture".into(), base_url:"https://fixture.invalid/v1".into(),
+    enabled:true, unwrap_envelope:false, max_concurrent:0,
+   }).unwrap().0;
+   db::channels::set_models(&c, ChannelId(channel), &[db::channels::ModelMapping::new(
+    "logical", Some("upstream".into()), false,
+   )]).unwrap();
+   store_declaration(&c, channel, Some(1000), Some(200));
+   (channel, cookie, bearer)
+  };
+  for (browser, credential) in [(true, cookie), (false, bearer)] {
+   let mut request = Request::builder().method("POST").header("x-tokengo-panel", "1");
+   request = if browser {
+    request.header("cookie", format!("{}={credential}", crate::routes::accounts::COOKIE))
+   } else {
+    request.header("authorization", format!("Bearer {credential}"))
+   };
+   let (mut parts, _) = request.body(()).unwrap().into_parts();
+   let grant = RootGrant::from_request_parts(&mut parts, &state).await.unwrap();
+   let c = state.conn();
+   let cache = cache_key(channel, "logical");
+   let before = db::settings::get(&c, &cache).unwrap().unwrap();
+   let mut result: Stored = serde_json::from_str(&before).unwrap();
+   result.declaration.limits.max_input_tokens = Some(2000);
+   if browser {
+    db::accounts::revoke(&c, &credential).unwrap();
+   } else {
+    db::sessions::revoke_session(&c, &credential).unwrap();
+   }
+   let error = persist_declaration(&c, &grant, &result).unwrap_err();
+   assert_eq!(error.status, StatusCode::UNAUTHORIZED);
+   assert_eq!(db::settings::get(&c, &cache).unwrap().as_deref(), Some(before.as_str()));
+   let writes: i64 = c.query_row(
+    "SELECT COUNT(*) FROM audit_events WHERE action='source.limits_discovered'", [], |r| r.get(0),
+   ).unwrap();
+   assert_eq!(writes, 0);
+  }
+  drop(state);
+  let _ = std::fs::remove_dir_all(dir);
+ }
+
  #[test]
  fn limit_declarations_match_models_and_do_not_guess_numbers(){
   let raw=json!({"models":{"target":{"limit":{"context":1000000,"output":16000}},"other":{"context_window":123}}});let(found,limits)=declarations(&raw,"target");assert!(found);assert_eq!(limits.max_input_tokens,Some(1000000));assert_eq!(limits.max_output_tokens,Some(16000));
