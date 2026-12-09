@@ -98,6 +98,40 @@ mod currency_unit_tests {
         (c,key.id,price)
     }
     #[test]
+    fn image_edit_bills_both_measured_components_once_and_preserves_unknown_usage() {
+        let (c, key, _) = fixture();
+        let price = create_unit_price(&c, &UnitPrice {
+            id: 0, channel_id: 1, model: "qwen-image-3.0-pro".into(), currency: "CNY".into(),
+            unit: "image".into(), micro_per_unit: 175000, max_quantity_milli: 1000,
+        }, "test").unwrap();
+        let rates = ImageRateSnapshot {
+            width: 2048, height: 2048, input_micro_per_image: 14000, output_micro_per_image: 350000,
+        };
+        let snapshot = serde_json::json!({"image_rates":rates}).to_string();
+        let record = |attempt| {
+            let id = reserve_units(&c, 1, key, 1, attempt, &price, 1000).unwrap();
+            c.execute("UPDATE billing_ledger SET source_snapshot=?2,reserved_micro=?3 WHERE id=?1",
+                params![id, snapshot, 378000]).unwrap();
+            id
+        };
+        let measured = record("measured-edit");
+        settle_image(&c, measured, Some(2), Some(1), "success").unwrap();
+        settle_image(&c, measured, Some(2), Some(1), "success").unwrap();
+        let row = c.query_row(&format!("{LEDGER_SELECT} WHERE id=?1"), [measured], ledger_row).unwrap();
+        assert_eq!(row.quantity_milli, Some(1000));
+        assert_eq!(row.debit_micro, Some(378000));
+        assert_eq!(row.source_snapshot["image_usage"]["input_debit_micro"], 28000);
+        assert_eq!(row.source_snapshot["image_usage"]["output_debit_micro"], 350000);
+        let unknown = record("unknown-edit");
+        settle_image(&c, unknown, None, None, "success").unwrap();
+        let row = c.query_row(&format!("{LEDGER_SELECT} WHERE id=?1"), [unknown], ledger_row).unwrap();
+        assert_eq!(row.usage_certainty, "unknown");
+        assert_eq!(row.debit_micro, None);
+        let spent: i64 = c.query_row("SELECT spent_micro FROM billing_budgets WHERE scope='user' AND scope_id=1 AND currency='CNY'", [], |row| row.get(0)).unwrap();
+        assert_eq!(spent, 378000);
+    }
+
+    #[test]
     fn audio_milliseconds_charge_exact_cny_and_ancestor_hold_is_idempotent() {
         let(c,key,p)=fixture();
         assert_eq!(unit_cost(&p,2500).unwrap(),5000);
@@ -177,4 +211,95 @@ mod currency_unit_tests {
         assert_eq!(reserve(&c,1,key.id,1,"pending-dollar",&old_price,20,0).unwrap(),id);
         assert!(reserve(&c,1,key.id,2,"new-dollar-forbidden",&old_price,20,0).is_err());
     }
+}
+
+/// Additional Qwen image rates. The existing CNY image unit price remains the 1K output price.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageRates {
+    pub input_micro_per_image: Option<i64>,
+    pub output_2k_micro_per_image: Option<i64>,
+}
+
+fn image_rate_key(channel: i64) -> String {
+    format!("qwen_image_rates:{channel}")
+}
+
+pub fn image_rates(c: &Connection, channel: i64) -> Result<ImageRates> {
+    super::settings::get(c, &image_rate_key(channel))?.map(|raw| {
+        serde_json::from_str(&raw).map_err(|_| bad("invalid saved image rates"))
+    }).transpose().map(Option::unwrap_or_default)
+}
+
+pub fn set_image_rates(c: &Connection, channel: i64, rates: ImageRates, actor: &str) -> Result<()> {
+    if [rates.input_micro_per_image, rates.output_2k_micro_per_image]
+        .into_iter().flatten().any(|rate| !(0..=i64::MAX / 10).contains(&rate)) {
+        return Err(bad("invalid image price"));
+    }
+    let raw = serde_json::to_string(&rates).map_err(|_| bad("invalid image rates"))?;
+    super::in_tx(c, |c| {
+        super::settings::set(c, &image_rate_key(channel), &raw)?;
+        audit(c, "image_rates_updated", actor, &channel.to_string(), &raw)?;
+        Ok(())
+    })
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ImageRateSnapshot {
+    pub width: u32,
+    pub height: u32,
+    pub input_micro_per_image: i64,
+    pub output_micro_per_image: i64,
+}
+
+impl ImageRateSnapshot {
+    pub fn charges(&self, inputs: i64, outputs: i64) -> Result<(i64, i64, i64)> {
+        let input = inputs.checked_mul(self.input_micro_per_image)
+            .ok_or_else(|| bad("input image cost overflow"))?;
+        let output = outputs.checked_mul(self.output_micro_per_image)
+            .ok_or_else(|| bad("output image cost overflow"))?;
+        let total = input.checked_add(output).ok_or_else(|| bad("total image cost overflow"))?;
+        Ok((input, output, total))
+    }
+}
+
+pub fn settle_image(c: &Connection, id: i64, inputs: Option<i64>, outputs: Option<i64>, status: &str) -> Result<()> {
+    let release = status == "not_sent" && inputs == Some(0) && outputs == Some(0);
+    if !matches!((inputs, outputs), (None, None) | (Some(0..=3), Some(0..=1)))
+        || status.is_empty() || status == "reserved" || status.len() > 64 {
+        return Err(bad("invalid image settlement"));
+    }
+    let c = tx(c)?;
+    let row = c.query_row(&format!("{LEDGER_SELECT} WHERE id=?1"), [id], ledger_row)
+        .optional()?.ok_or_else(|| bad("unknown image reservation"))?;
+    if row.billing_unit != "image" {
+        return Err(bad("image settlement billing unit mismatch"));
+    }
+    if row.status != "reserved" {
+        c.commit()?;
+        return Ok(());
+    }
+
+    let mut source = row.source_snapshot;
+    let rates: ImageRateSnapshot = serde_json::from_value(source["image_rates"].clone())
+        .map_err(|_| bad("missing image rate snapshot"))?;
+    let counts = inputs.zip(outputs);
+    let charges = counts.map(|(i, o)| rates.charges(i, o)).transpose()?;
+    if let (Some((i, o)), Some((input, output, _))) = (counts, charges) {
+        source["image_usage"] = serde_json::json!({
+            "input_image_count": i, "output_image_count": o,
+            "input_debit_micro": input, "output_debit_micro": output
+        });
+    }
+    let debit = charges.map(|(_, _, total)| total);
+    let certainty = if release { "not_sent" } else if debit.is_some() { "measured" } else { "unknown" };
+    settle_observation_scopes(&c, id, &row.currency, debit)?;
+    c.execute(
+        "UPDATE billing_ledger SET quantity_milli=?2,debit_micro=?3,observed_cost_micro=?3,usage_certainty=?4,
+         status=?5,outcome=?5,overrun=?6,settled_ms=?7,source_snapshot=?8 WHERE id=?1",
+        params![id, outputs.map(|n| n * 1000), debit, certainty, status,
+            debit.is_some_and(|n| n > row.reserved_micro), now_ms(), source.to_string()],
+    )?;
+    c.commit()?;
+    Ok(())
 }

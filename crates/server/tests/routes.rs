@@ -137,6 +137,7 @@ async fn v1_endpoints_are_registered_and_gated_by_the_key() {
         ("POST", "/v1/embeddings"),
         ("POST", "/v1/rerank"),
         ("POST", "/v1/images/generations"),
+        ("POST", "/v1/images/edits"),
         ("GET", "/v1/models"),
     ] {
         let s = status_of(test_app(&f), m, uri).await;

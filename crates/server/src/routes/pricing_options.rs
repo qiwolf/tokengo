@@ -29,6 +29,8 @@ pub(super) struct PricingOption {
     pub automatic_settlement:bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic_settlement_scope: Option<ImageSettlementScope>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub automatic_settlement_scopes: Vec<ImageSettlementScope>,
     pub limits_discovery:Option<serde_json::Value>,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +39,8 @@ pub(super) struct ImageSettlementScope {
     mode: &'static str,
     size: &'static str,
     max_images: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_reference_images: Option<usize>,
 }
 
 fn usage_reference(explicit: Option<i64>, saved: Option<i64>, default: Option<i64>)
@@ -124,11 +128,37 @@ pub(super) fn for_mapping(
             mode: "text_to_image",
             size: super::images::SIZE,
             max_images: super::images::IMAGE_COUNT,
+            max_reference_images: None,
         })
     } else {
         None
     };
     let automatic_settlement = automatic_settlement || automatic_settlement_scope.is_some();
+    let mut automatic_settlement_scopes = Vec::new();
+    let priced_image_scope = match automatic_settlement_scope.as_ref() {
+        Some(scope) if db::billing::unit_price(c, &mapping.model, channel.0)?.is_some_and(|price| price.unit == "image") => Some(scope),
+        _ => None,
+    };
+    if let Some(scope) = priced_image_scope {
+        let rates = db::billing::image_rates(c, channel.0)?;
+        if rates.input_micro_per_image.is_some() || rates.output_2k_micro_per_image.is_some() {
+            automatic_settlement_scopes.push(scope.clone());
+        }
+        if rates.input_micro_per_image.is_some() {
+            let edit = ImageSettlementScope {
+                endpoint: super::images::EDIT_PATH, mode: "image_to_image",
+                size: super::images::SIZE, max_images: super::images::IMAGE_COUNT,
+                max_reference_images: Some(super::images::MAX_REFERENCES),
+            };
+            automatic_settlement_scopes.push(edit.clone());
+            if rates.output_2k_micro_per_image.is_some() {
+                automatic_settlement_scopes.push(ImageSettlementScope { size: super::images::SIZE_2K, ..edit });
+            }
+        }
+        if rates.output_2k_micro_per_image.is_some() {
+            automatic_settlement_scopes.push(ImageSettlementScope { size: super::images::SIZE_2K, ..scope.clone() });
+        }
+    }
     // OAuth binding is the effective source bound for OAuth traffic. Source-wide
     // protocol limits must not silently override that independent account config.
     let oauth:Option<(Option<i64>,Option<i64>)>=c.query_row("SELECT max_input_tokens,max_output_tokens FROM oauth_channel_bindings WHERE channel_id=?1",[channel.0],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
@@ -193,7 +223,7 @@ pub(super) fn for_mapping(
     }
     if matches!(task_type.as_str(),"embeddings"|"rerank") {output=Some(0);output_source=Some("non_generation_model");}
     if input.is_none(){input_source=None;}if output.is_none(){output_source=None;}
-    Ok(PricingOption{channel_id:channel.0,model:tokengo_shared::normalize_model_name(&mapping.model),upstream:crate::model_registry::upstream(mapping).into(),task_type,task_source,pricing_kind:pricing_kind.into(),allowed_pricing_kinds,recommended_unit,allowed_units,max_input_tokens:input,max_output_tokens:output,input_usage_reference:input,output_usage_reference:output,quantity_usage_references,quantity_reference_sources,max_audio_seconds:None,input_bound_source:input_source,output_bound_source:output_source,automatic_settlement,automatic_settlement_scope,limits_discovery})
+    Ok(PricingOption{channel_id:channel.0,model:tokengo_shared::normalize_model_name(&mapping.model),upstream:crate::model_registry::upstream(mapping).into(),task_type,task_source,pricing_kind:pricing_kind.into(),allowed_pricing_kinds,recommended_unit,allowed_units,max_input_tokens:input,max_output_tokens:output,input_usage_reference:input,output_usage_reference:output,quantity_usage_references,quantity_reference_sources,max_audio_seconds:None,input_bound_source:input_source,output_bound_source:output_source,automatic_settlement,automatic_settlement_scope,automatic_settlement_scopes,limits_discovery})
 }
 pub(super) fn list(c:&Connection)->db::Result<Vec<PricingOption>> {
     let mut out=Vec::new();

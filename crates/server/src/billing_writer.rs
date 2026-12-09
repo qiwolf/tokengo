@@ -24,6 +24,7 @@ enum SettlementKind {
     Token,
     Request,
     Units,
+    Images,
     DiagnosticToken,
     DiagnosticRequest,
 }
@@ -157,6 +158,7 @@ fn validate(conn: &Connection, path: &Path, intent: &Settlement, database_id: &s
         || (matches!(intent.kind,SettlementKind::Request|SettlementKind::DiagnosticRequest)
             && (intent.input.is_some() || intent.output.is_some()))
         || (intent.kind==SettlementKind::Units && (intent.output.is_some()||intent.request_units.is_some()))
+        || (intent.kind == SettlementKind::Images && intent.request_units.is_some())
         || intent.input.is_some_and(|n| n < 0)
         || intent.output.is_some_and(|n| n < 0)
         || intent.status == "reserved"
@@ -184,9 +186,13 @@ fn validate(conn: &Connection, path: &Path, intent: &Settlement, database_id: &s
     } else {
         "token"
     };
-    if attempt
-        .as_ref()
-        .is_none_or(|(id, unit)| id != &intent.attempt_id || if intent.kind==SettlementKind::Units {!matches!(unit.as_str(),"second"|"minute"|"hour"|"character"|"byte"|"image"|"video")}else{unit != expected_unit})
+    if attempt.as_ref().is_none_or(|(id, unit)| {
+        id != &intent.attempt_id || match intent.kind {
+            SettlementKind::Units => !matches!(unit.as_str(), "second" | "minute" | "hour" | "character" | "byte" | "image" | "video"),
+            SettlementKind::Images => unit != "image",
+            _ => unit != expected_unit,
+        }
+    })
     {
         return Err(bad("billing intent reservation does not match database"));
     }
@@ -221,6 +227,7 @@ fn deliver(conn: &Connection, dir: &Path, path: &Path, intent: &mut Settlement) 
             db::billing::settle(conn, intent.id, intent.input, intent.output, &intent.status)
         }
         SettlementKind::Units => db::billing::settle_units(conn,intent.id,intent.input,&intent.status),
+        SettlementKind::Images => db::billing::settle_image(conn,intent.id,intent.input,intent.output,&intent.status),
         SettlementKind::Request => {
             db::billing::settle_request(conn, intent.id, intent.request_units, &intent.status)
         }
@@ -278,6 +285,10 @@ pub fn settle_request(
 /// For Units intents `input` carries audio milliseconds or scalar milli-units.
 pub fn settle_units(state:&SharedState,id:i64,quantity_milli:Option<i64>,outcome:&str)->Result<()> {
     settle_intent(state,id,quantity_milli,None,None,SettlementKind::Units,outcome)
+}
+pub fn settle_images(state: &SharedState, id: i64, counts: Option<(i64, i64)>, outcome: &str) -> Result<()> {
+    settle_intent(state, id, counts.map(|(input, _)| input), counts.map(|(_, output)| output),
+        None, SettlementKind::Images, outcome)
 }
 /// System diagnostics use the same fsynced intent/replay discipline as user billing.
 pub fn settle_diagnostic(state:&SharedState,id:i64,input:Option<i64>,output:Option<i64>,units:Option<i64>,request_based:bool,outcome:&str)->Result<()> {
