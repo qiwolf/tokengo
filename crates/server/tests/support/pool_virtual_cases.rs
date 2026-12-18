@@ -804,7 +804,7 @@ async fn concurrent_429_responses_each_fallback_without_persistent_affinity() {
 }
 
 #[tokio::test]
-async fn explicit_429_respects_retry_after_for_the_rejected_model_key() {
+async fn explicit_429_with_retry_after_switches_only_for_the_current_request() {
     let f = fixture();
     let m = start_mock(Reply::Ok).await;
     let (a, _) = two_keys(&f, &m);
@@ -816,10 +816,13 @@ async fn explicit_429_respects_retry_after_for_the_rejected_model_key() {
         .unwrap()
         .push_back(Reply::RateLimited(60));
     assert_eq!(call(&f, &keys[0].1, "real-model").await, StatusCode::OK);
-    let rows = db::policy::rows(&f.state.conn(), "real-model").unwrap();
-    let row = rows.iter().find(|row| row.channel_id == a.0).unwrap();
-    assert!(row.until_ms > db::now_ms() + 55_000);
     assert_eq!(m.count(), 2);
+    assert_eq!(call(&f, &keys[0].1, "real-model").await, StatusCode::OK);
+    assert_eq!(
+        m.seen().iter().map(|s| s.auth.as_deref().unwrap()).collect::<Vec<_>>(),
+        vec!["Bearer upstream-one", "Bearer upstream-two", "Bearer upstream-one"]
+    );
+    assert!(db::policy::rows(&f.state.conn(), "real-model").unwrap().is_empty());
     assert!(
         db::faults::rows(&f.state.conn()).unwrap().is_empty(),
         "model 429 must not suspend the whole account"

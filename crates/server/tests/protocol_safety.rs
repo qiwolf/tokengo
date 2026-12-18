@@ -464,7 +464,7 @@ async fn unavailable_legacy_pin_storage_does_not_block_streaming() {
     let (_,status,attempts)=f.terminal().await;assert_eq!(status,"ok");assert_eq!(attempts,vec![(0,"success".into())]);
 }
 
-async fn known_unavailable_pin_case(cooldown:bool) {
+async fn known_unavailable_pin_case(account_fault:bool) {
     let f=Fixture::new(true).await;
     let backup;
     {let c=f.state.conn();let row=db::channels::get(&c,f.channel).unwrap().unwrap();
@@ -476,17 +476,20 @@ async fn known_unavailable_pin_case(cooldown:bool) {
      db::channels::set_models(&c,backup,&[db::channels::ModelMapping::new(MODEL,Some("BackupExact".into()),false)]).unwrap();
      db::channels::set_secret(&c,&f.state.secrets,backup,"SYNTHETIC-BACKUP").unwrap();
      tokengo_server::protocol_config::save(&c,backup.0,&tokengo_server::protocol_config::Capabilities{native:vec![tokengo_server::protocol::Protocol::Messages],allow_conversion:false,max_input_tokens:Some(5000),max_output_tokens:Some(100),..Default::default()}).unwrap();
-     if cooldown {
+     if account_fault {
          c.execute("INSERT INTO provider_channels(name,enabled,created_ms) VALUES('fixture-pool',1,0)",[]).unwrap();let provider=c.last_insert_rowid();
          db::provider_channels::set_membership(&c,f.channel.0,Some(provider)).unwrap();
          db::provider_pool::backfill(&c,&f.state.secrets).unwrap();
-         let now=db::now_ms();let generation=db::policy::claim(&c,f.channel.0,MODEL,"ExactNative",now).unwrap().unwrap();
-         for _ in 0..3 {db::policy::complete(&c,f.channel.0,MODEL,"ExactNative",generation,false,"synthetic transient failure",0,now).unwrap();}
+         let now=db::now_ms();
+         let revision=db::faults::revision(&c,f.channel.0).unwrap();
+         let permit=db::faults::claim(&c,f.channel.0,MODEL,revision,now).unwrap().unwrap();
+         db::faults::suspend(&c,&permit,MODEL,db::faults::Fault::Balance,"余额不足",now).unwrap();
+         assert!(db::faults::blocked(&c,f.channel.0,MODEL,now).unwrap());
      } else {c.execute("UPDATE channels SET enabled=0 WHERE id=?1",[f.channel.0]).unwrap();}}
     let response=f.call(&f.key,"pinned-unavailable",Fixture::replay(FULL)).await;
     let status=response.status();let text=response.text().await.unwrap();assert_eq!(status,200,"{text}");
     assert_eq!(f.seen.seen.lock().unwrap().last().unwrap()["model"],"BackupExact");
-    assert_eq!(f.calls(),1,"disabled or cooling historical source must not be called");
+    assert_eq!(f.calls(),1,"disabled or suspended historical source must not be called");
     let (request,_,_)=f.terminal().await;
     let served:i64=f.state.conn().query_row("SELECT channel_id FROM attempts WHERE request_id=?1",[request],|r|r.get(0)).unwrap();assert_eq!(served,backup.0);
 }

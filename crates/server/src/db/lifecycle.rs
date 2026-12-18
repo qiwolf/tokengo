@@ -19,7 +19,7 @@ fn json(raw: &str) -> Result<Value> {
 /// A live request can already have selected a source before persisting its channel ID.
 /// Conservatively wait for all running requests, rather than delete under a selected fallback.
 pub fn require_idle(c: &Connection) -> Result<()> {
-    let busy: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM requests WHERE status='running') OR EXISTS(SELECT 1 FROM billing_ledger WHERE status='reserved') OR EXISTS(SELECT 1 FROM model_cooldowns WHERE lease_until>?1) OR EXISTS(SELECT 1 FROM channel_faults WHERE lease_until>?1)", [now_ms()], |r|r.get(0))?;
+    let busy: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM requests WHERE status='running') OR EXISTS(SELECT 1 FROM billing_ledger WHERE status='reserved') OR EXISTS(SELECT 1 FROM channel_faults WHERE lease_until>?1)", [now_ms()], |r|r.get(0))?;
     if busy {
         return Err(invalid(
             "仍有进行中的请求、额度结算或探测，请完成后重试删除",

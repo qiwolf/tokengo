@@ -58,13 +58,11 @@ async fn http_fault_and_transport_fault_reach_the_other_credential(){
  for transport in [false,true]{let f=Fixture::new(ModelKind::Embeddings).await;f.policy(json!({"local_strategy":"round_robin","retry_times":0,"attempt_timeout_ms":1000})).await;if transport{f.nodes[0].task.abort();tokio::task::yield_now().await;}else{f.nodes[0].status(503);}let(s,b)=f.call().await;assert_eq!(s,StatusCode::OK,"transport={transport}: {b}");assert_eq!(f.nodes[1].count(),1);f.no_affinity();}
 }
 #[tokio::test]
-async fn disabled_cooling_and_unauthorized_nodes_are_skipped_then_recovery_rejoins(){
+async fn legacy_cooldown_is_ignored_but_disabled_and_unauthorized_nodes_are_skipped(){
  let f=Fixture::new(ModelKind::Embeddings).await;f.policy(json!({"local_strategy":"round_robin","retry_times":0})).await;
  {let c=f.state.conn();c.execute("UPDATE channels SET enabled=0 WHERE id=?1",[f.ids[0].0]).unwrap();}
  assert_eq!(f.call().await.0,StatusCode::OK);assert_eq!(f.nodes[0].count(),0);
  {let c=f.state.conn();c.execute("UPDATE channels SET enabled=1 WHERE id=?1",[f.ids[0].0]).unwrap();c.execute("INSERT INTO model_cooldowns(channel_id,model_name,upstream_model,until_ms) VALUES(?1,'bge','exact-model',?2)",rusqlite::params![f.ids[0].0,db::now_ms()+60000]).unwrap();}
- assert_eq!(f.call().await.0,StatusCode::OK);assert_eq!(f.nodes[0].count(),0);
- {let c=f.state.conn();c.execute("DELETE FROM model_cooldowns WHERE channel_id=?1",[f.ids[0].0]).unwrap();}
  for _ in 0..4 {assert_eq!(f.call().await.0,StatusCode::OK);}assert_eq!(f.nodes[0].count(),2);
  {let c=f.state.conn();let mut u=db::identity::user(&c,f.user).unwrap().unwrap();u.policy.allowed_channels=Some(vec![f.ids[1].0]);db::identity::update_user(&c,&u).unwrap();}
  for _ in 0..3 {assert_eq!(f.call().await.0,StatusCode::OK);}assert_eq!(f.nodes[0].count(),2);f.no_affinity();

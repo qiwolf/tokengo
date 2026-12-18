@@ -758,7 +758,7 @@ async fn last_usable_mapping_removal_blocks_references_but_not_another_keys_copy
     let rows=db::channels::get(&f.state.conn(),tokengo_shared::ChannelId(second_source)).unwrap().unwrap();assert_eq!(rows.models.len(),1);
 }
 
-// An available source can have valid bounds while a transient pool cooldown
+// An available source can have valid bounds while an explicit account suspension
 // leaves this request with no eligible candidates. That is availability, not
 // a caller credential or pricing error, even when the request has opaque input.
 async fn empty_pool_case(blocked: bool, bounded: bool, opaque: bool, tpm:Option<u64>) -> (u16, Value, usize, i64, Value) {
@@ -789,9 +789,11 @@ async fn empty_pool_case(blocked: bool, bounded: bool, opaque: bool, tpm:Option<
             db::billing::create_price(&c,&db::billing::Price{currency:"CNY".into(),id:0,channel_id:source,model:"m".into(),input_micro_per_million:1,output_micro_per_million:1,max_input_tokens:50000,max_output_tokens:1024},"fixture").unwrap();
         }
         if blocked {
-            let now=db::now_ms();let generation=db::policy::claim(&c,source,"m","exact-M",now).unwrap().unwrap();
-            for _ in 0..3 {db::policy::complete(&c,source,"m","exact-M",generation,false,"synthetic transient upstream failure",0,now).unwrap();}
-            assert!(db::policy::peek(&c,source,"m","exact-M",now).unwrap().is_some());
+            let now=db::now_ms();
+            let revision=db::faults::revision(&c,source).unwrap();
+            let permit=db::faults::claim(&c,source,"m",revision,now).unwrap().unwrap();
+            db::faults::suspend(&c,&permit,"m",db::faults::Fault::Balance,"余额不足",now).unwrap();
+            assert!(db::faults::blocked(&c,source,"m",now).unwrap());
         }
         secret
     };
@@ -806,10 +808,10 @@ async fn empty_pool_reports_availability_before_opaque_input_pricing() {
     for opaque in [true,false] {
         let(status,body,calls,ledger,record)=empty_pool_case(true,true,opaque,None).await;
         assert_eq!(status,503,"opaque={opaque}: {body}");
-        assert_eq!(body["error"]["type"],"models_cooling","{body}");
+        assert_eq!(body["error"]["type"],"source_unavailable","{body}");
         assert_eq!(calls,0);assert_eq!(ledger,0);
         assert_eq!(record["status"],"failed");
-        assert_eq!(record["http_status"],503);assert_eq!(record["error_code"],"models_cooling");assert!(record["channel_id"].is_null());
+        assert_eq!(record["http_status"],503);assert_eq!(record["error_code"],"source_unavailable");assert!(record["channel_id"].is_null());
     }
 }
 #[tokio::test]

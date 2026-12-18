@@ -309,13 +309,13 @@ async fn postcommit_conversion_mismatch_errors_without_replay_or_source_cooldown
 }
 
 #[tokio::test]
-async fn malformed_source_sse_retains_channel_fault_and_cooldown() {
+async fn malformed_source_sse_retains_channel_fault_without_cooldown() {
     let f = Fixture::new(3, false).await;
     let (code, _) = f.call("/v1/responses", true).await;
     assert_eq!(code, 502);
     f.state.drain_writes();
     let c = f.state.conn();
-    assert_eq!(db::policy::rows(&c, "review").unwrap()[0].failures, 3);
+    assert!(db::policy::rows(&c, "review").unwrap().is_empty());
     let count: i64 = c
         .query_row(
             "SELECT count(*) FROM attempts WHERE outcome='channel_fault'",

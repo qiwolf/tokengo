@@ -725,29 +725,13 @@ async fn browser_save_then_explicit_verification_bills_the_owning_user() {
             assert_eq!(f.call(f.body()).await.0, StatusCode::OK);
         }
         assert_eq!(f.upstreams[0].count(), 3);
-        {
-            let c = f.state.conn();
-            let until: i64 = c
-                .query_row(
-                    "SELECT until_ms FROM model_cooldowns WHERE channel_id=?1",
-                    [f.sources[0].0],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert!(
-                until > db::now_ms(),
-                "first source must actually be cooling"
-            );
-        }
+        assert_eq!(f.upstreams[1].count(), 3);
         f.clear();
+        f.upstreams[0].set(Behavior::Good);
         let (status, body) = f.call(f.body()).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "cooled first source must not invalidate certificate: {body}"
-        );
-        assert_eq!(f.upstreams[0].count(), 0);
-        assert_eq!(f.upstreams[1].count(), 1);
+        assert_eq!(status, StatusCode::OK, "recovered source must rejoin immediately: {body}");
+        assert_eq!(f.upstreams[0].count(), 1);
+        assert_eq!(f.upstreams[1].count(), 0);
     }
 }
 
@@ -1097,7 +1081,7 @@ async fn precise_vector_capacity_refusals_fall_back_unchanged_without_cooldown_o
         let(note,outcome):(String,String)=c.query_row("SELECT error,outcome FROM attempts ORDER BY id LIMIT 1",[],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
         assert_eq!(outcome,"context_limit");assert!(note.contains("reported_limit_tokens"));
         assert!(!note.contains("hospital"));
-        assert!(db::policy::peek(&c,f.sources[0].0,&f.config.targets[0].logical_model,&f.config.targets[0].logical_model,db::now_ms()).unwrap().is_none());
+        assert!(db::policy::rows(&c,&f.config.targets[0].logical_model).unwrap().is_empty());
         drop(c);
         // A normal malformed422 remains a client error; the previous capacity attempt
         // must not suspend the source or silently bypass its next request.

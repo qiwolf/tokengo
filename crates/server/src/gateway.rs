@@ -62,8 +62,8 @@ pub enum EndpointKind {
 /// 依据：现网实测的 429 有两类 —— 「Go 用量超了」与「周额度用完」，它们说的恢复时间
 /// 以小时计。这时候"等 1 秒再试 3 次"纯属白等，还会把请求预算烧光。
 const LONG_RETRY_AFTER_MS: u64 = 2000;
-/// 同一「渠道＋模型」连续失败到这个数才进冷却（用户口径：先重试，三次都失败才冷却）。
-pub const COOLDOWN_AFTER_FAILURES: i64 = 3;
+/// Per-request attempt cap for a single candidate.
+pub const MAX_CANDIDATE_ATTEMPTS: u32 = 3;
 
 impl EndpointKind {
     pub fn protocol(self) -> Option<crate::protocol::Protocol> {
@@ -226,15 +226,7 @@ fn order_pool_entries(
     let mut eligible = Vec::new();
     for entry in std::mem::take(&mut plan.entries) {
         let usable = entry.credential.is_none()
-            || (!crate::db::faults::blocked(&c, entry.channel.id.0, &entry.name, now_ms())?
-                && crate::db::policy::peek(
-                    &c,
-                    entry.channel.id.0,
-                    &entry.name,
-                    entry.channel.upstream_model(&entry.name),
-                    now_ms(),
-                )?
-                .is_none());
+            || !crate::db::faults::blocked(&c, entry.channel.id.0, &entry.name, now_ms())?;
         if usable {
             eligible.push(entry);
         }
@@ -307,46 +299,6 @@ fn order_pool_entries(
         // Fail closed if the pool omitted disabled/stale sources rather than reinserting them.
     }
     plan.entries = entries.into_iter().flatten().collect();
-    Ok(())
-}
-fn defer_explicit_retry_after(
-    state: &SharedState,
-    plan: &Plan,
-    index: usize,
-    error: &UpstreamError,
-) -> Result<(), ApiError> {
-    let Some(delay) = error
-        .retry_after
-        .as_ref()
-        .and_then(|value| value.to_str().ok())
-        .and_then(crate::upstream::retry_after_ms)
-        .filter(|delay| *delay > 0)
-    else {
-        return Ok(());
-    };
-    let entry = &plan.entries[index];
-    let until = now_ms().saturating_add(delay.min(i64::MAX as u64) as i64);
-    let c = state.conn();
-    for source in plan.entries.iter().filter(|source| {
-        source.name == entry.name
-            && match (&source.credential, &entry.credential) {
-                (Some(a), Some(b)) => a.id == b.id,
-                _ => source.channel.id == entry.channel.id,
-            }
-    }) {
-        let generation: i64 = c
-            .query_row(
-                "SELECT binding_generation FROM channels WHERE id=?1",
-                [source.channel.id.0],
-                |row| row.get(0),
-            )
-            .map_err(crate::db::DbError::from)?;
-        if generation != source.binding_generation {
-            continue;
-        }
-        c.execute("INSERT OR IGNORE INTO model_cooldowns(channel_id,model_name,upstream_model) VALUES(?1,?2,?3)",rusqlite::params![source.channel.id.0,tokengo_shared::normalize_model_name(&source.name),source.channel.upstream_model(&source.name)]).map_err(crate::db::DbError::from)?;
-        c.execute("UPDATE model_cooldowns SET until_ms=MAX(until_ms,?4),reason='HTTP 429 Retry-After',lease_until=0 WHERE channel_id=?1 AND model_name=?2 AND upstream_model=?3",rusqlite::params![source.channel.id.0,tokengo_shared::normalize_model_name(&source.name),source.channel.upstream_model(&source.name),until]).map_err(crate::db::DbError::from)?;
-    }
     Ok(())
 }
 fn advance_explicit_route(
@@ -1035,7 +987,7 @@ fn load_auto_plan(
         if !crate::db::faults::rows(conn)?.is_empty() {
             return Err(ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "models_cooling",
+                "source_unavailable",
                 "暂无可用候选，存在账号或权限暂停，请在总览“调用异常”查看",
             ));
         }
@@ -1060,18 +1012,6 @@ fn load_auto_plan(
     let config = crate::db::policy::get(conn)?;
     use rand::Rng;
     let draw = rand::thread_rng().gen_range(0..10000u64);
-    // Exploration must never select a model whose every matching channel is cooling.
-    candidates.retain(|name| {
-        model_routes::channels_for(conn, name)
-            .unwrap_or_default()
-            .iter()
-            .any(|c| {
-                crate::db::policy::peek(conn, c.id.0, name, c.upstream_model(name), now_ms())
-                    .ok()
-                    .flatten()
-                    .is_none()
-            })
-    });
     plan.explored = crate::db::policy::rank(conn, &mut candidates, &config, sequence, draw)?;
     if config.strategy == "idle" {
         if let Some(t) = state
@@ -1090,21 +1030,10 @@ fn load_auto_plan(
         }
     }
     if plan.entries.is_empty() {
-        let until = model_routes::list(conn)?
-            .iter()
-            .flat_map(|r| crate::db::policy::rows(conn, &r.name).unwrap_or_default())
-            .map(|r| r.until_ms.max(r.lease_until))
-            .filter(|t| *t > now_ms())
-            .min();
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "models_cooling",
-            format!(
-                "暂无可用模型，候选冷却或账号暂停；最早可重试时间：{}",
-                until
-                    .map(|t| t.to_string())
-                    .unwrap_or_else(|| "稍后".into())
-            ),
+            "source_unavailable",
+            "暂无可用来源，请检查渠道和账号状态",
         ));
     }
     Ok(plan)
@@ -1283,7 +1212,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
     if plan.entries.is_empty() {
         let error = ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "models_cooling",
+            "source_unavailable",
             "No eligible source remains after availability checks; retry after source availability recovers",
         );
         guard.error_code = Some(error.kind.into());
@@ -1731,29 +1660,12 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
             let Some(account) = account else {
                 continue;
             };
-            let sent = channel.upstream_model(name);
-            let generation = {
-                let c = state.conn();
-                crate::db::policy::claim(&c, channel.id.0, name, sent, now_ms())?
-            };
-            let Some(generation) = generation else {
-                let c = state.conn();
-                crate::db::faults::release(&c, &account)?;
-                continue;
-            };
             let load_ticket = match plan.load_ticket.take() {
                 Some((n, t)) if tokengo_shared::same_model_name(&n, name) => t,
                 other => {
                     drop(other);
                     state.model_loads.acquire(name)
                 }
-            };
-            // 冷到期的恢复试用只放一条：失败就进下一级冷却，不再连试三次。
-            let recovering = {
-                let c = state.conn();
-                crate::db::policy::rows(&c, name)?.iter().any(|r| {
-                    r.channel_id == channel.id.0 && r.upstream == sent && r.lease_until > 0
-                })
             };
             // Auto chooses a logical candidate, not an exemption from its retry policy.
             let retries = if plan.auto {
@@ -1763,18 +1675,16 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
             } else {
                 cfg.retry_times
             };
-            let max_attempts = if plan.virtual_route.is_some() || recovering || account.recovering()
+            let max_attempts = if plan.virtual_route.is_some() || account.recovering()
             {
                 1
             } else {
-                (1 + retries).min(COOLDOWN_AFTER_FAILURES as u32).max(1)
+                (1 + retries).min(MAX_CANDIDATE_ATTEMPTS).max(1)
             };
-            let mut cooldown = CooldownTicket {
+            let mut account_ticket = AccountTicket {
                 state: state.clone(),
                 id: channel.id.0,
                 name: name.clone(),
-                upstream: sent.to_string(),
-                generation,
                 done: false,
                 account,
             };
@@ -1857,10 +1767,8 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
             let mut retry_after_override: Option<u64> = None;
             // 上一次是「快失败」还是「慢失败」。连接被拒 / 5xx / 429 这类上游马上就回了，
             // 重试有意义；耗时顶到超时的失败多半是上游在挂，再等一轮只会把整个请求预算吃掉、
-            // 让客户端白等，所以那种直接换下一候选（冷却计数照记）。
+            // 让客户端白等，所以那种直接换下一候选。
             let mut slow_previous = false;
-            // 这一候选上见过的最大 Retry-After：冷却时当下限用（上游自己说的等多久最准）。
-            let mut pending_retry_ms: i64 = 0;
             for attempt_no in 1..=max_attempts {
                 if attempt_no > 1 {
                     let left = cfg.request_budget_ms as i64 - (now_ms() - started_ms);
@@ -1896,7 +1804,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                 guard.usage = Usage::default();
                 guard.request_units = None;
                 guard.request_billing = req.endpoint.tool_kind().is_some();
-                if !crate::db::faults::current(&state.conn(), &cooldown.account)? {
+                if !crate::db::faults::current(&state.conn(), &account_ticket.account)? {
                     break;
                 }
                 let oauth_remaining = Duration::from_millis(
@@ -2373,7 +2281,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                         );
                         ordinal += 1;
                         last_fault = Some(format!("{}：{}", channel.name, fault.message));
-                        if cooldown.failure(&fault.message, pending_retry_ms) {
+                        if account_ticket.failure() {
                             break;
                         }
                         continue;
@@ -2463,7 +2371,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                                     ordinal += 1;
                                     last_fault = Some(format!("{}：{note}", channel.name));
                                     slow_previous = now_ms() - t0 >= attempt_ms as i64 * 3 / 4;
-                                    if cooldown.failure(&note, pending_retry_ms) {
+                                    if account_ticket.failure() {
                                         break;
                                     }
                                     continue;
@@ -2496,7 +2404,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                                 sent_model.clone(),
                                 t0,
                                 adaptation_note.clone(),
-                                cooldown,
+                                account_ticket,
                                 load_ticket,
                                 attempt_timeout,
                             ));
@@ -2635,7 +2543,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                                 "渠道回了 200 但一句话没说，按这条渠道的毛病处理"
                             );
                             last_fault = Some(format!("{}：{note}", channel.name));
-                            if cooldown.failure(&note, pending_retry_ms) {
+                            if account_ticket.failure() {
                                 break;
                             }
                             continue;
@@ -2655,7 +2563,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                             now_ms() - t0,
                             adaptation_note.as_deref(),
                         );
-                        cooldown.finish(true, "", 0);
+                        account_ticket.finish(true);
                         state.note_model_endpoint(name, req.endpoint);
                         // 命中的是首选就视为已回切；不是就记下当前渠道、重设检查点
                         if touch_state {
@@ -2722,7 +2630,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                                 // No complete HTTP error is available to pass through. A previous
                                 // candidate's error must not mask this transport/protocol failure.
                                 last_http = None;
-                                if cooldown.failure(&note, pending_retry_ms) {
+                                if account_ticket.failure() {
                                     break;
                                 }
                                 continue;
@@ -2777,9 +2685,6 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                                 }
                             };
                             if switched {
-                                if status == 429 {
-                                    defer_explicit_retry_after(&state, &plan, entry_idx, &err)?;
-                                }
                                 guard.usage = serde_json::from_slice::<Value>(&err.body)
                                     .map(|value| Usage::read(&value))
                                     .unwrap_or_default();
@@ -2830,7 +2735,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                             .unwrap_or_default();
                         if let Some(fault) = crate::db::faults::classify(status, &err.body) {
                             let reason = fault.label();
-                            cooldown.suspend(
+                            account_ticket.suspend(
                                 fault,
                                 reason,
                                 err.retry_after
@@ -3088,7 +2993,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                                 // No complete HTTP error is available to pass through. A previous
                                 // candidate's error must not mask this transport/protocol failure.
                                 last_http = None;
-                                if cooldown.failure(&note, pending_retry_ms) {
+                                if account_ticket.failure() {
                                     break;
                                 }
                                 continue;
@@ -3143,9 +3048,6 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                                 }
                             };
                             if switched {
-                                if status == 429 {
-                                    defer_explicit_retry_after(&state, &plan, entry_idx, &err)?;
-                                }
                                 guard.usage = serde_json::from_slice::<Value>(&err.body)
                                     .map(|value| Usage::read(&value))
                                     .unwrap_or_default();
@@ -3177,7 +3079,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                             .unwrap_or_default();
                         if let Some(fault) = crate::db::faults::classify(status, &err.body) {
                             let reason = fault.label();
-                            cooldown.suspend(
+                            account_ticket.suspend(
                                 fault,
                                 reason,
                                 err.retry_after
@@ -3229,15 +3131,12 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                         );
                         ordinal += 1;
                         last_fault = Some(format!("{}：HTTP {status} {}", channel.name, err.text));
-                        pending_retry_ms = pending_retry_ms.max(after.unwrap_or(0) as i64);
-                        let cooling = cooldown
-                            .failure(&format!("HTTP {status}: {}", err.text), pending_retry_ms);
                         last_http = Some(err);
-                        if cooling {
+                        if account_ticket.failure() {
                             break;
                         }
                         if let Some(ms) = after {
-                            // Long Retry-After sets the eventual cooldown, not an unbounded request sleep.
+                            // Bound retry waits to this request.
                             let ms = ms.min(LONG_RETRY_AFTER_MS);
                             retry_after_override = Some(ms);
                         }
@@ -3343,24 +3242,9 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
         guard.reject(&error);
         return Err(error);
     }
-    // 一个候选都没敢碰（全在冷却或恢复试用里）：如实回 503 并说清最早什么时候能再试 ——
-    // 别拿「所有渠道都失败了」去冤枉渠道（渠道根本没被调过）。普通模型名和 auto 一视同仁。
     if last_channel.0 == 0 {
-        let c = state.conn();
-        let until = model_routes::list(&c)?
-            .iter()
-            .flat_map(|r| crate::db::policy::rows(&c, &r.name).unwrap_or_default())
-            .map(|r| r.until_ms.max(r.lease_until))
-            .filter(|t| *t > now_ms())
-            .min();
-        drop(c);
-        let msg = format!(
-            "候选冷却、账号暂停或恢复试用中，请在总览“调用异常”查看{}",
-            until
-                .map(|t| format!("（最早可重试时间：{t}）"))
-                .unwrap_or_default()
-        );
-        guard.error_code = Some("models_cooling".into());
+        let msg = "暂无可用来源，请检查渠道和账号状态".to_string();
+        guard.error_code = Some("source_unavailable".into());
         guard.finish(
             &state,
             Status::Failed,
@@ -3374,7 +3258,7 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
             Some(&msg),
         );
         return Ok(
-            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "models_cooling", msg).into_response(),
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "source_unavailable", msg).into_response(),
         );
     }
     // If capacity was the reason no candidate could serve the original request,
@@ -3530,43 +3414,37 @@ fn no_vision_model_response(message: String) -> Response {
         .into_response()
 }
 
-/// 记一次尝试。**记账失败不许把请求带崩**：抢不到库锁就把这一件丢给后台落账员，
-/// 日志里有痕迹就行。
-struct CooldownTicket {state:SharedState,id:i64,name:String,upstream:String,generation:i64,done:bool,account:crate::db::faults::Permit}
-impl CooldownTicket {
+/// Only explicit account faults have recovery permits across requests.
+struct AccountTicket {state:SharedState,id:i64,name:String,done:bool,account:crate::db::faults::Permit}
+impl AccountTicket {
     fn suspend(&mut self,fault:crate::db::faults::Fault,reason:&str,retry:Option<u64>)->Result<(),ApiError>{
         let c=self.state.conn();
         if !crate::db::faults::current(&c,&self.account)? {return Ok(());}
         crate::db::faults::suspend(&c,&self.account,&self.name,fault,reason,now_ms())?;
         if fault==crate::db::faults::Fault::Quota {if let Some(ms)=retry{crate::db::faults::defer_quota(&c,self.id,now_ms(),ms)?;}}
-        crate::db::policy::release(&c,self.id,&self.name,&self.upstream,self.generation)?;
         crate::db::faults::complete(&c,&self.account,false)?;
         self.done=true;Ok(())
     }
-    fn failure(&mut self,reason:&str,retry:i64)->bool {
-        if self.done {return true;}
-        let c=self.state.conn();
-        if self.account.recovering(){
-            if let Err(e)=crate::db::faults::complete(&c,&self.account,false){tracing::warn!("账号恢复记录失败：{e}");}
-            let _=crate::db::policy::release(&c,self.id,&self.name,&self.upstream,self.generation);
-            self.done=true;return true;
-        }
-        let min=if reason.contains("HTTP 401:")||reason.contains("HTTP 403:"){1800000}else{retry};
-        if let Err(e)=crate::db::policy::complete(&c,self.id,&self.name,&self.upstream,self.generation,false,reason,min,now_ms()){tracing::warn!("冷却记录失败：{e}");}
-        let cooling=crate::db::policy::peek(&c,self.id,&self.name,&self.upstream,now_ms()).ok().flatten().is_some();
-        self.done=cooling;
-        cooling
+    fn failure(&mut self) -> bool {
+        if !self.account.recovering() { return false; }
+        self.finish(false);
+        true
     }
-    fn finish(&mut self,success:bool,reason:&str,retry:i64){
-        if !success {self.failure(reason,retry);return;}
-        if self.done{return;}
-        self.done=true;
-        let c=self.state.conn();
-        if let Err(e)=crate::db::faults::complete(&c,&self.account,true){tracing::warn!("账号恢复记录失败：{e}");}
-        if let Err(e)=crate::db::policy::complete(&c,self.id,&self.name,&self.upstream,self.generation,true,"",0,now_ms()){tracing::warn!("冷却记录失败：{e}");}
+    fn finish(&mut self, success: bool) {
+        if self.done { return; }
+        self.done = true;
+        if let Err(e) = crate::db::faults::complete(&self.state.conn(), &self.account, success) {
+            tracing::warn!("账号恢复记录失败：{e}");
+        }
     }
 }
-impl Drop for CooldownTicket {fn drop(&mut self){if !self.done{let c=self.state.conn();let _=crate::db::policy::release(&c,self.id,&self.name,&self.upstream,self.generation);let _=crate::db::faults::release(&c,&self.account);}}}
+impl Drop for AccountTicket {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = crate::db::faults::release(&self.state.conn(), &self.account);
+        }
+    }
+}
 
 fn record_attempt(
     state: &SharedState,
@@ -4025,7 +3903,7 @@ fn stream_passthrough(
     upstream_model: String,
     attempt_started: i64,
     adaptation_note: Option<String>,
-    cooldown: CooldownTicket,
+    account_ticket: AccountTicket,
     load_ticket: crate::state::ModelLoadTicket,
     idle_timeout: Duration,
 ) -> Response {
@@ -4037,7 +3915,7 @@ fn stream_passthrough(
         upstream_model,
         attempt_started,
         adaptation_note,
-        cooldown,
+        account_ticket,
         _model_load: load_ticket,
         resp,
         observer: prepared.observer,
@@ -4175,7 +4053,7 @@ fn stream_error(protocol:Option<crate::protocol::Protocol>,note:&str)->Bytes {
 
 struct StreamState {
     _model_load: crate::state::ModelLoadTicket,
-    cooldown: CooldownTicket,
+    account_ticket: AccountTicket,
     request_id: i64,
     ordinal: u32,
     model_name: String,
@@ -4232,7 +4110,7 @@ impl StreamState {
         let protocol_fault=note.is_some_and(is_conversion_fault);
         if protocol_fault {guard.error_code=Some("protocol_not_supported".into());guard.settle_billing("protocol_fault");}
         if local_fault {guard.error_code=Some("state_unavailable".into());}
-        else if !protocol_fault {self.cooldown.finish(complete && !empty,note.unwrap_or(""),0);}
+        else if !protocol_fault {self.account_ticket.finish(complete && !empty);}
         let args=requests::AttemptArgs{request_id:self.request_id,ordinal:self.ordinal,channel_id:self.channel_id,model_name:self.model_name.clone(),upstream_model:self.upstream_model.clone(),outcome:if local_fault {"local_fault"}else if protocol_fault {"protocol_fault"}else if complete && !empty {"success"}else{"channel_fault"}.into(),http_status:None,duration_ms:now_ms()-self.attempt_started,error:note.map(str::to_string).or_else(||self.adaptation_note.clone()),first_byte_ms:self.first_byte_ms.map(|ms| (ms+self.started_ms-self.attempt_started).max(0))};
         match self.state.db.try_lock(){Ok(c)=>{if requests::add_attempt_args(&c,&args).is_err(){self.state.enqueue_write(crate::state::WriteJob::Attempt(args));}},Err(_)=>self.state.enqueue_write(crate::state::WriteJob::Attempt(args))}
 
@@ -4432,7 +4310,7 @@ fn record_routing_refusal(
     http: u16,
     msg: &str,
 ) {
-    let code = if http == 503 { "models_cooling" }
+    let code = if http == 503 { "source_unavailable" }
         else if http == 422 { "vision_not_ready" }
         else if model_routes::is_auto(&req.model) { "auto_no_candidate" }
         else { "model_not_configured" };

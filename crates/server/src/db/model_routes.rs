@@ -344,10 +344,10 @@ pub fn auto_candidates(
 pub(crate) fn auto_preview(
     conn: &Connection,
     routes: &[NameRoute],
-    chans: &[channels::ChannelRow],
+    _chans: &[channels::ChannelRow],
     stats: &HashMap<String, super::scores::Score>,
     want: ModelKind,
-    now: i64,
+    _now: i64,
     seq: u64,
 ) -> Result<Vec<String>> {
     let mut names = Vec::new();
@@ -355,19 +355,7 @@ pub(crate) fn auto_preview(
         if !visible(conn, &r.name)? || super::model_access::internal_only(conn, &r.name)?
             || super::route_policy::load(conn, &r.name)?.include_in_auto == Some(false)
             || !r.routed() || !kind_serves(r.kind, want) { continue; }
-        // Match the existing preview's channels_for + peek semantics, including
-        // configured disabled sources; routed() independently requires a live source.
-        let mut available = false;
-        for ch in chans {
-            if let Some(m) = ch.models.iter().find(|m| same_model_name(&m.model, &r.name)) {
-                let upstream = m.upstream.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&r.name);
-                if super::policy::peek(conn, ch.id.0, &r.name, upstream, now)?.is_none() {
-                    available = true;
-                    break;
-                }
-            }
-        }
-        if available { names.push(r.name.clone()); }
+        names.push(r.name.clone());
     }
     // auto_candidates' score order is the tie breaker when saved order is partial.
     names.sort_by(|a,b| {
@@ -833,9 +821,9 @@ mod management_preview_tests {
             assert_eq!(scores[&normalize_model_name("model-08")].successes,8);
             assert_eq!(scores[&normalize_model_name("model-11")].avg_first_byte_ms,None);
             let mut expected=auto_candidates(&c,ModelKind::Chat,false,now).unwrap();
-            expected.retain(|n|channels_for(&c,n).unwrap().iter().any(|ch|super::super::policy::peek(&c,ch.id.0,n,ch.upstream_model(n),now).unwrap().is_none()));
+            assert!(expected.iter().any(|n| n=="model-03"), "legacy cooldown must be ignored");
             super::super::policy::rank(&c,&mut expected,&p,7,99).unwrap();
-            assert!(!expected.iter().any(|n| ["model-01","model-03","model-21","model-22"].contains(&n.as_str())));
+            assert!(!expected.iter().any(|n| ["model-01","model-21","model-22"].contains(&n.as_str())));
             let position=|name:&str|expected.iter().position(|n|n==name).unwrap();
             if strategy=="fastest" {
                 // Four samples stay below the five-sample bucket even when faster.

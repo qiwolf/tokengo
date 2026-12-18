@@ -799,7 +799,7 @@ async fn a_dead_primary_is_retried_then_the_next_channel_takes_over() {
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["choices"][0]["message"]["content"], "你好");
 
-    // 尝试级：坏渠道 3 次全败（1 + 2 次重试，第三次失败即冷却阈值），好渠道 1 次成功
+    // 尝试级：坏渠道 3 次全败（1 + 2 次重试），好渠道 1 次成功
     let att = f.attempts();
     assert_eq!(att.len(), 4, "应该是 3 次失败 + 1 次成功：{att:?}");
     assert!(att[..3].iter().all(|(l, o, _)| *l == dead.0 && o == "channel_fault"));
@@ -818,11 +818,11 @@ async fn a_dead_primary_is_retried_then_the_next_channel_takes_over() {
         "检查点该在 10 分钟后，实际差 {delta} ms"
     );
 
-    // 真失败触发的冷却仍有效；冷却期间不重复请求坏渠道。
+    // 下一请求重新尝试首选渠道，再切换到正常渠道。
     let (s, _, _) = post(&f, CHAT, Some(KEY), json!({"model": "mock-chat", "messages": []})).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(m.count(), 2);
-    assert_eq!(f.attempts().len(), 5, "第二个请求只该有 1 次尝试");
+    assert_eq!(f.attempts().len(), 8);
 }
 
 /// 所有渠道都坏 → 客户端拿到明确的 502，账上记 failed。
@@ -848,9 +848,14 @@ async fn everything_down_returns_a_clear_502() {
     assert!(rows[0].5.as_deref().unwrap().contains("坏渠道B"));
 }
 
-/// 用户口径（关键）：上游失败会重试，**连续三次都失败**才进冷却；中途成功立刻清零。
+fn assert_no_model_cooldowns(conn: &rusqlite::Connection) {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM model_cooldowns", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 0);
+}
+
+/// 重试只影响当前请求，下一请求无需等待。
 #[tokio::test]
-async fn a_candidate_cools_only_after_three_consecutive_failures() {
+async fn three_failures_do_not_block_the_next_request() {
     let f = fixture();
     f.with_key();
     let m = start_mock(Reply::Ok).await;
@@ -872,25 +877,19 @@ async fn a_candidate_cools_only_after_three_consecutive_failures() {
     assert_eq!(att[0].1, "channel_fault");
     assert_eq!(att[1].1, "channel_fault");
     assert_eq!(att[2].1, "success");
-    let row = tokengo_server::db::policy::rows(&f.state.conn(), "mock-chat").unwrap().remove(0);
-    assert_eq!(row.failures, 0, "成功要把连续失败清零：{row:?}");
-    assert_eq!(row.until_ms, 0, "两次失败不该进冷却：{row:?}");
+    assert_no_model_cooldowns(&f.state.conn());
 
-    // 连发三发 500 → 第三次失败才进冷却；这一发没有别的渠道可换，如实报错
+    // 连续三次失败，原样返回最后一次上游错误。
     for _ in 0..3 { m.inner.replies.lock().unwrap().push_back(Reply::Status(500, "dead")); }
     let (s, _, _) = post(&f, CHAT, Some(KEY), json!({"model": "mock-chat", "messages": []})).await;
-    assert_ne!(s, StatusCode::OK, "整条链路都挂就该如实报错");
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     let att = f.attempts();
     assert_eq!(att.len(), 6, "第二发请求该重试到第三次失败：{att:?}");
-    let row = tokengo_server::db::policy::rows(&f.state.conn(), "mock-chat").unwrap().remove(0);
-    assert_eq!(row.failures, 3, "连续三次失败：{row:?}");
-    assert!(row.until_ms > tokengo_server::db::now_ms(), "第三次失败才进冷却：{row:?}");
-
-    // 冷却期间不再去打上游 → 直接 503，客户端不用白等
+    assert_no_model_cooldowns(&f.state.conn());
     let count = m.count();
     let (s, _, _) = post(&f, CHAT, Some(KEY), json!({"model": "mock-chat", "messages": []})).await;
-    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(m.count(), count, "冷却中的渠道一次都不该再被叫");
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(m.count(), count + 1);
 }
 
 /// 上游真回了 500/429（不是网络错）也一样算渠道的毛病，重试 + 切换。
@@ -906,7 +905,7 @@ async fn upstream_5xx_is_a_channel_fault_and_triggers_a_switch() {
 
     let (s, _, _) = post(&f, CHAT, Some(KEY), json!({"model": "mock-chat", "messages": []})).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(bad.count(), 3, "5xx 要重试到第三次失败（冷却阈值）");
+    assert_eq!(bad.count(), 3, "5xx 要重试到第三次失败");
     assert_eq!(good.count(), 1);
     assert_eq!(f.routing("mock-chat").active, Some(b));
 }
@@ -953,10 +952,7 @@ async fn client_errors_are_returned_as_is_and_never_switch_channels() {
     assert!(rows.iter().all(|r| r.0 == "client_error"), "{rows:?}");
 
     // 冷却表里也必须是干净的：客户端写错六次，一次都不许记到渠道头上
-    let cool = tokengo_server::db::policy::rows(&f.state.conn(), "mock-chat").unwrap();
-    let mine = cool.iter().find(|r| r.channel_id == a.0).expect("渠道该在冷却表里留一行");
-    assert_eq!(mine.failures, 0, "客户端错误不许计进连续失败：{mine:?}");
-    assert_eq!(mine.until_ms, 0, "客户端错误不许触发冷却：{mine:?}");
+    assert_no_model_cooldowns(&f.state.conn());
 }
 
 /// 模型名压根没配 → 404，一次上游请求都不发。
@@ -1307,8 +1303,7 @@ async fn a_client_that_hangs_up_is_recorded_as_canceled() {
     handle.abort();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-    let cooldowns=tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap();
-    assert_eq!(cooldowns[0].failures,0);assert_eq!(cooldowns[0].until_ms,0);assert_eq!(cooldowns[0].lease_until,0);
+    assert_no_model_cooldowns(&f.state.conn());
     let rows = f.request_rows();
     assert_eq!(rows.len(), 1);
     assert_eq!(
@@ -2543,7 +2538,7 @@ async fn an_empty_reply_is_retried_instead_of_being_passed_through() {
     assert_eq!(att[0].1, "empty_reply", "空回复那次要记成 empty_reply：{att:?}");
     assert_eq!(att[1].1, "success");
 
-    // 反证：一直空 → 重试到第三次失败（冷却阈值）都记 empty_reply，请求记失败并**说清原因**
+    // 反证：一直空 → 重试到第三次失败都记 empty_reply，请求记失败并**说清原因**
     let f2 = fixture();
     f2.with_key();
     let m2 = start_mock(Reply::Empty).await;
@@ -2573,10 +2568,35 @@ async fn an_empty_reply_is_retried_instead_of_being_passed_through() {
     );
 }
 
-/// 上游在 `Retry-After` 里说要等很久 → 重试到第三次失败（冷却阈值）就放它进冷却，
-/// 而且冷却时长按上游说的「等 300 秒」当下限（比默认 15 秒更懂它自己）。
 #[tokio::test]
-async fn a_long_retry_after_applies_only_after_three_failures() {
+async fn retry_after_and_body_pass_through_and_next_request_reaches_upstream() {
+    let f = fixture();
+    f.with_key();
+    f.state.routing().cfg.retry_times = 0;
+    let m = start_mock(Reply::Ok).await;
+    m.inner.replies.lock().unwrap().push_back(Reply::RateLimited(300));
+    let id = f.add_channel("限流", &m.base, ChannelSpec::default());
+    f.serve("mock-chat", &[id]);
+
+    let payload = json!({"model": "mock-chat", "messages": []});
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri(CHAT)
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(payload.to_string())).unwrap();
+    let response = app(f.state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["retry-after"], "300");
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(&body[..], br#"{"error":{"message":"Go usage limit exceeded"}}"#);
+    assert_eq!(m.count(), 1);
+    assert_eq!(post(&f, CHAT, Some(KEY), payload).await.0, StatusCode::OK);
+    assert_eq!(m.count(), 2);
+}
+
+#[tokio::test]
+async fn long_retry_after_allows_fallback_without_persistent_cooldown() {
     let f = fixture();
     f.with_key();
     let m = start_mock(Reply::RateLimited(300)).await;
@@ -2596,16 +2616,17 @@ async fn a_long_retry_after_applies_only_after_three_failures() {
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["choices"][0]["message"]["content"], "你好");
     let att = f.attempts();
-    assert_eq!(att.len(), 4, "第一条要重试到第三次失败才冷却：{att:?}");
+    assert_eq!(att.len(), 4);
     assert_eq!(att[0].0, a.0);
     assert_eq!(att[0].2, Some(429));
     assert_eq!(att[3].0, b.0);
-    assert_eq!(tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap().iter().find(|r|r.channel_id==a.0).unwrap().failures,3);
-    assert_eq!(m.count(), 3, "要求等 300 秒的渠道，重试到冷却阈值为止: {}", m.count());
-    let row=tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap().into_iter().find(|r|r.channel_id==a.0).unwrap();
-    assert!(row.until_ms-tokengo_server::db::now_ms()>=290_000, "冷却时长要听上游说的 300 秒：{row:?}");
+    assert_eq!(m.count(), 3);
+    assert_no_model_cooldowns(&f.state.conn());
+    m.inner.replies.lock().unwrap().push_back(Reply::Ok);
+    assert_eq!(post(&f, CHAT, Some(KEY), json!({"model":"mock-chat","messages":[]})).await.0, StatusCode::OK);
+    assert_eq!(m.count(), 4);
+    assert_eq!(good.count(), 1);
 
-    // 反证：上游只要求等 0 秒 → 没有额外下限，照旧按三次失败进冷却
     let f2 = fixture();
     f2.with_key();
     let m2 = start_mock(Reply::RateLimited(0)).await;
@@ -2618,8 +2639,8 @@ async fn a_long_retry_after_applies_only_after_three_failures() {
         json!({"model": "mock-chat", "messages": [{"role": "user", "content": "在吗"}]}),
     )
     .await;
-    assert_ne!(s, StatusCode::OK);
-    assert_eq!(f2.attempts().len(), 3, "等 0 秒的 429 照旧按三次失败冷却：{:?}", f2.attempts());
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(f2.attempts().len(), 3);
 }
 
 // ───────── 面板上那个「一键启用/停用」开关 ─────────
@@ -2632,7 +2653,7 @@ async fn a_long_retry_after_applies_only_after_three_failures() {
 async fn the_channel_order_can_be_moved_and_the_route_follows() {
     let f = fixture();
     f.with_key();
-    // 第一条回的 429 要求等 300 秒 → 网关重试到第三次失败就把它放冷却，然后换下一条
+    // 第一条返回 429，重试后切换渠道。
     let slow = start_mock(Reply::RateLimited(300)).await;
     let good = start_mock(Reply::Ok).await;
     let a = f.add_channel("排前面的渠道", &slow.base, ChannelSpec::default());
@@ -3709,7 +3730,7 @@ async fn auto_scores_same_channel_models_separately_and_scope_changes_apply_imme
 async fn scoring_keeps_failed_candidate_identity_after_auto_fallback() {
     let f=fixture();f.with_key();let m=start_mock(Reply::Ok).await;
     let ch=f.add_channel("same",&m.base,ChannelSpec{models:vec![("a".into(),None),("b".into(),None)],..Default::default()});
-    // Three attempts on a fail (the cooldown threshold), then b succeeds on the same upstream.
+    // Three attempts on a fail, then b succeeds on the same upstream.
     for _ in 0..3 {m.inner.replies.lock().unwrap().push_back(Reply::Status(500,"broken-a"));}
     let (s,_,_)=post(&f,CHAT,Some(KEY),json!({"model":"auto","messages":[]})).await;assert_eq!(s,StatusCode::OK);
     let conn=f.state.conn();let scores=tokengo_server::db::scores::all(&conn,tokengo_server::db::now_ms()).unwrap();
@@ -3728,25 +3749,24 @@ async fn unknown_model_refusal_has_explicit_code_and_never_calls_upstream() {
 }
 
 #[tokio::test]
-async fn sequence_keeps_using_a_then_cools_it_and_returns_after_reset() {
+async fn sequence_returns_to_primary_on_next_request_without_reset() {
  let f=fixture();f.with_key();let m=start_mock(Reply::Ok).await;
- let ch=f.add_channel("same",&m.base,ChannelSpec{models:vec![("a".into(),None),("b".into(),None)],..Default::default()});
+ f.add_channel("same",&m.base,ChannelSpec{models:vec![("a".into(),None),("b".into(),None)],..Default::default()});
  for _ in 0..3 {let (s,_,_)=post(&f,CHAT,Some(KEY),json!({"model":"auto","messages":[]})).await;assert_eq!(s,StatusCode::OK);assert_eq!(m.seen().last().unwrap().model,"a");}
  for _ in 0..3 {m.inner.replies.lock().unwrap().push_back(Reply::Status(500,"a failed"));}
  let (s,_,_)=post(&f,CHAT,Some(KEY),json!({"model":"auto","messages":[]})).await;assert_eq!(s,StatusCode::OK);assert_eq!(m.seen().last().unwrap().model,"b");
- let (s,_,_)=post(&f,CHAT,Some(KEY),json!({"model":"auto","messages":[]})).await;assert_eq!(s,StatusCode::OK);assert_eq!(m.seen().last().unwrap().model,"b");
- let row=tokengo_server::db::policy::rows(&f.state.conn(),"a").unwrap().remove(0);assert_eq!(row.failures,3);
- tokengo_server::db::policy::reset(&f.state.conn(),"a",Some(ch.0)).unwrap();
+    assert_no_model_cooldowns(&f.state.conn());
  let (s,_,_)=post(&f,CHAT,Some(KEY),json!({"model":"auto","messages":[]})).await;assert_eq!(s,StatusCode::OK);assert_eq!(m.seen().last().unwrap().model,"a");
 }
 #[tokio::test]
-async fn all_cooling_returns_service_unavailable_not_client_error() {
+async fn auto_returns_current_upstream_status_on_repeated_failures() {
  let f=fixture();f.with_key();let m=start_mock(Reply::Status(500,"down")).await;
  f.add_channel("same",&m.base,ChannelSpec{models:vec![("a".into(),None)],..Default::default()});
  let _=post(&f,CHAT,Some(KEY),json!({"model":"auto","messages":[]})).await;
  let count=m.count();let (s,_,_)=post(&f,CHAT,Some(KEY),json!({"model":"auto","messages":[]})).await;
- assert_eq!(s,StatusCode::SERVICE_UNAVAILABLE);assert_eq!(m.count(),count);
- let c=f.state.conn();let r=tokengo_server::db::requests::recent(&c,1).unwrap().remove(0);assert_eq!(r.status,"failed");assert_eq!(r.error_code.as_deref(),Some("models_cooling"));
+ assert_eq!(s,StatusCode::INTERNAL_SERVER_ERROR);assert_eq!(m.count(),count+3);
+ let c=f.state.conn();let r=tokengo_server::db::requests::recent(&c,1).unwrap().remove(0);
+ assert_eq!(r.status,"failed");assert_ne!(r.error_code.as_deref(),Some("models_cooling"));
 }
 
 #[tokio::test]
@@ -3758,9 +3778,9 @@ async fn admin_can_save_policy_move_order_and_reset_cooldown() {
  let(s,_)=post_with_token(&f,"/api/model-order/move",&token,json!({"model":"b","up":true})).await;assert_eq!(s,StatusCode::OK);
  let(_,v)=get_with_token(&f,"/api/auto-policy",&token).await;assert_eq!(v["policy"]["explore"],true);assert_eq!(v["order"][0],"b");
  let(s,_)=put_with_token(&f,"/api/auto-policy",&token,json!({"strategy":"smart","explore":false})).await;assert_eq!(s,StatusCode::BAD_REQUEST);
- let g=tokengo_server::db::policy::claim(&f.state.conn(),ch.0,"a","a",0).unwrap().unwrap();tokengo_server::db::policy::complete(&f.state.conn(),ch.0,"a","a",g,false,"500",0,0).unwrap();
+ f.state.conn().execute("INSERT OR REPLACE INTO model_cooldowns(channel_id,model_name,upstream_model,failures) VALUES(?1,'a','a',3)",[ch.0]).unwrap();
  let(s,_)=post_with_token(&f,"/api/model-cooldown/reset",&token,json!({"model":"a","channel_id":ch.0})).await;assert_eq!(s,StatusCode::OK);
- assert_eq!(tokengo_server::db::policy::rows(&f.state.conn(),"a").unwrap()[0].failures,0);
+ assert_eq!(f.state.conn().query_row("SELECT COALESCE(MAX(failures),0) FROM model_cooldowns WHERE channel_id=?1 AND model_name='a'", [ch.0], |r|r.get::<_,i64>(0)).unwrap(),0);
 }
 
 #[tokio::test]
@@ -3832,13 +3852,17 @@ async fn in_flight_request_is_running_and_records_upstream_before_completion() {
 
 
 #[tokio::test]
-async fn direct_model_cooling_matches_auto_without_upstream_calls() {
-    let f=fixture();f.with_key();let m=start_mock(Reply::Status(500,"down")).await;
+async fn direct_model_ignores_legacy_cooldown_and_recovery_lease() {
+    let f=fixture();f.with_key();let m=start_mock(Reply::Ok).await;
     let id=f.add_channel("down",&m.base,ChannelSpec::default());f.serve("mock-chat",&[id]);
-    post(&f,CHAT,Some(KEY),json!({"model":"mock-chat","messages":[]})).await;
-    let before=m.count();
+    f.state.conn().execute(
+        "INSERT OR REPLACE INTO model_cooldowns(channel_id,model_name,upstream_model,failures,until_ms,lease_until)
+         VALUES(?1,'mock-chat','mock-chat',5,?2,?2)",
+        [id.0, tokengo_server::db::now_ms() + 300_000],
+    ).unwrap();
     let (s,_,_)=post(&f,CHAT,Some(KEY),json!({"model":"mock-chat","messages":[]})).await;
-    assert_eq!(s,StatusCode::SERVICE_UNAVAILABLE);assert_eq!(m.count(),before);
+    assert_eq!(s,StatusCode::OK);
+    assert_eq!(m.count(),1);
 }
 
 #[tokio::test]
@@ -4122,8 +4146,7 @@ async fn active_stream_outlives_attempt_deadline_and_accepts_final_line_without_
     assert_eq!(status,StatusCode::OK);assert!(start.elapsed().as_millis()>300);
     assert!(body.ends_with(b"data: [DONE]"));assert_eq!(m.count(),1);
     assert_eq!(f.request_rows()[0].0,"ok");
-    let r=tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap().remove(0);
-    assert_eq!(r.channel_id,id.0);assert_eq!(r.failures,0);assert_eq!(r.until_ms,0);
+    assert_no_model_cooldowns(&f.state.conn());
 }
 
 #[tokio::test]
@@ -4139,8 +4162,7 @@ async fn idle_stream_times_out_once_and_reports_idle_not_missing_marker() {
     let rows=f.request_rows();assert_eq!(rows[0].0,"failed");
     let note=rows[0].5.as_deref().unwrap();assert!(note.contains("空闲超时"),"{note}");assert!(!note.contains("缺少结束标记"));
     assert_eq!(m.count(),1);assert_eq!(f.attempts().len(),1);
-    let r=tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap().remove(0);
-    assert_eq!(r.failures,1);assert_eq!(r.until_ms,0);
+    assert_no_model_cooldowns(&f.state.conn());
 }
 
 #[tokio::test]
@@ -4155,8 +4177,7 @@ async fn dropping_stream_body_is_canceled_without_cooldown_failure() {
     use futures_util::StreamExt;
     assert!(body.next().await.unwrap().is_ok());drop(body);
     assert_eq!(f.request_rows()[0].0,"canceled");
-    let r=tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap().remove(0);
-    assert_eq!((r.failures,r.until_ms,r.lease_until),(0,0,0));
+    assert_no_model_cooldowns(&f.state.conn());
 }
 
 
@@ -4192,7 +4213,7 @@ async fn broken_stream_reports_transport_failure_once() {
     let rows=f.request_rows();assert_eq!(rows[0].0,"failed");
     assert!(rows[0].5.as_deref().unwrap().contains("连接异常中断"));
     assert_eq!(m.count(),1);assert_eq!(f.attempts().len(),1);
-    assert_eq!(tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap()[0].failures,1);
+    assert_no_model_cooldowns(&f.state.conn());
 }
 
 #[tokio::test]
@@ -4264,7 +4285,7 @@ async fn explicit_account_fault_switches_once_and_pauses_all_models() {
     assert_eq!(s,StatusCode::OK);assert_eq!(bad.count(),1);
     let c=f.state.conn();assert_eq!(tokengo_server::db::faults::rows(&c).unwrap().len(),1);
     assert_eq!(tokengo_server::db::channels::get(&c,a).unwrap().unwrap().enabled,true);
-    assert_eq!(tokengo_server::db::policy::rows(&c,"mock-chat").unwrap().iter().find(|r|r.channel_id==a.0).unwrap().failures,0);
+    assert_no_model_cooldowns(&c);
  }
 }
 #[tokio::test]
@@ -4289,7 +4310,10 @@ async fn account_trial_is_single_and_only_success_clears_pause() {
  let a=f.add_channel("a",&bad.base,ChannelSpec::default());f.serve("mock-chat",&[a]);
  let _=post(&f,CHAT,Some(KEY),json!({"model":"mock-chat","messages":[]})).await;
  assert_eq!(bad.count(),1);
- assert_eq!(post(&f,CHAT,Some(KEY),json!({"model":"mock-chat","messages":[]})).await.0,StatusCode::SERVICE_UNAVAILABLE);
+ let (status,body,_)=post(&f,CHAT,Some(KEY),json!({"model":"mock-chat","messages":[]})).await;
+ assert_eq!(status,StatusCode::SERVICE_UNAVAILABLE);
+ assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"]["type"],"source_unavailable");
+ assert_eq!(bad.count(),1);
  tokengo_server::db::faults::retry(&f.state.conn(),a.0,"").unwrap();
  let _=post(&f,CHAT,Some(KEY),json!({"model":"mock-chat","messages":[]})).await;
  assert_eq!(bad.count(),2);assert!(!tokengo_server::db::faults::rows(&f.state.conn()).unwrap()[0].ready);
@@ -4319,8 +4343,7 @@ async fn nonstream_long_timeout_switches_without_same_candidate_retry() {
     let (status,_,_)=post(&f,CHAT,Some(KEY),json!({"model":"mock-chat","messages":[]})).await;
     assert_eq!(status,StatusCode::OK);assert_eq!(bad.count(),1);assert_eq!(good.count(),1);
     assert!(f.state.conn().query_row("select count(*) from attempts where error like '%非流式完成超时%'",[],|r|r.get::<_,i64>(0)).unwrap()>0);
-    let row=tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap().into_iter().find(|r|r.channel_id==a.0).unwrap();
-    assert_eq!((row.failures,row.until_ms),(1,0));
+    assert_no_model_cooldowns(&f.state.conn());
 }
 
 #[test]
@@ -4379,8 +4402,7 @@ async fn cancel_nonstream_releases_without_failure() {
     assert_eq!(m.count(),1);task.abort();let _=task.await;
     release.notify_one();
     assert_eq!(f.request_rows()[0].0,"canceled");
-    let row=tokengo_server::db::policy::rows(&f.state.conn(),"mock-chat").unwrap().remove(0);
-    assert_eq!((row.failures,row.until_ms,row.lease_until),(0,0,0));
+    assert_no_model_cooldowns(&f.state.conn());
 }
 
 #[tokio::test]

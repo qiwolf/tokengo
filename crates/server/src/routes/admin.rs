@@ -1398,12 +1398,8 @@ struct CoolReset {
 }
 async fn model_cooldowns(_auth:ManagementAuth,State(state):State<SharedState>)->Result<Json<serde_json::Value>,ApiError>{
  let c=state.conn();
- // 表里存的是归一化后的名字（连字符/下划线都成了空格），面板上要看的是**真名**：
- // 拿勾选过的模型名对一遍，对得上就换成真名（对不上就原样给，不能凭空造名字）。
- let real:Vec<String>=crate::db::model_routes::list(&c)?.into_iter().map(|r|r.name).collect();
- let mut rows=crate::db::policy::active(&c)?;
- for r in rows.iter_mut(){if let Some(n)=real.iter().find(|x|tokengo_shared::same_model_name(x,&r.model)){r.model=n.clone();}}
- Ok(Json(serde_json::json!({"cooldowns":rows,"faults":crate::db::faults::rows(&c)?,"now_ms":now_ms()})))
+ // Preserve the management API shape for older clients.
+ Ok(Json(serde_json::json!({"cooldowns":[],"faults":crate::db::faults::rows(&c)?,"now_ms":now_ms()})))
 }
 #[derive(Deserialize)]
 struct FaultRetry {
