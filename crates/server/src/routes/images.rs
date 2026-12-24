@@ -565,6 +565,9 @@ pub(super) fn track_request(
     source: TrackedSource<'_>,
 ) -> Result<Tracking, ApiError> {
     let reference_count = source.reference_count;
+    // Locals drop in reverse declaration order. On any early return (including
+    // snapshot failure), release the DB before Tracking::drop settles not_sent.
+    let mut tracking;
     let conn = state.conn();
     let start = db::now_ms();
     let request = requests::start(
@@ -574,7 +577,7 @@ pub(super) fn track_request(
         client_ip(headers).as_deref(),
         false,
     )?;
-    let mut tracking = Tracking {
+    tracking = Tracking {
         state: state.clone(),
         request,
         start,

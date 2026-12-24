@@ -26,7 +26,6 @@ fn AdminOverview(ctx: Ctx) -> impl IntoView {
     let channels = RwSignal::new(Vec::<crate::model::Channel>::new());
     let err = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
-    let cooling=RwSignal::new(Vec::<crate::model::ModelCooldown>::new());
     let faults=RwSignal::new(Vec::<crate::model::AccountFault>::new());
     let cooldown_now=RwSignal::new(0i64);
     let clear_busy=RwSignal::new(false);
@@ -64,7 +63,7 @@ fn AdminOverview(ctx: Ctx) -> impl IntoView {
                 }),
                 Box::pin(async move {
                     match api::model_cooldowns().await {
-                        Ok(r)=>{faults.set(r.faults);cooling.set(r.cooldowns);cooldown_now.set(r.now_ms);}
+                        Ok(r)=>{faults.set(r.faults);cooldown_now.set(r.now_ms);}
                         Err(e)=>ctx.note_err(&e),
                     }
                 }),
@@ -108,20 +107,11 @@ fn AdminOverview(ctx: Ctx) -> impl IntoView {
             if selected==0 {
                 match api::logs(12).await { Ok(v)=>recent.set(v),Err(e)=>ctx.note_err(&e) }
             } else if selected==5 {
-                match api::model_cooldowns().await {Ok(r)=>{faults.set(r.faults);cooling.set(r.cooldowns);cooldown_now.set(r.now_ms);},Err(e)=>ctx.note_err(&e)}
+                match api::model_cooldowns().await {Ok(r)=>{faults.set(r.faults);cooldown_now.set(r.now_ms);},Err(e)=>ctx.note_err(&e)}
             } else {
                 match api::stats(window).await { Ok(v)=>{if hours.get_untracked()==window {stats.set(v);}},Err(e)=>ctx.note_err(&e) }
             }
             recent_busy.set(false);
-        });
-    };
-    let clear=move |model:Option<String>,id:Option<i64>|{
-        if clear_busy.get_untracked(){return;}
-        if !web_sys::window().and_then(|w|w.confirm_with_message("解除模型冷却？历史调用记录保持不变。").ok()).unwrap_or(false){return;}
-        clear_busy.set(true);
-        tasks.spawn(async move {
-            match api::clear_cooldowns(model,id).await {Ok(())=>reload(),Err(e)=>ctx.say(e.message)}
-            clear_busy.set(false);
         });
     };
     let retry_account=move |id:i64,model:String|{
@@ -309,19 +299,6 @@ fn AdminOverview(ctx: Ctx) -> impl IntoView {
                             let id=r.channel_id;let model=r.model.clone();
                             let status=if r.lease_until>cooldown_now.get(){"恢复试用中"}else if r.ready{"等待恢复试用"}else{"已暂停"};
                             view!{<article class="metric-card cooldown-card"><div class="metric-head"><b>{channel_name(Some(id))}</b><button disabled=move ||clear_busy.get() on:click=move |_|retry_account(id,model.clone())>"恢复试用"</button></div><div class="cooldown-facts"><span class="tag">{r.reason}</span><span>{status}</span><span>{if r.model.is_empty(){"整个渠道".to_string()}else{format!("模型：{}",r.model)}}</span><span>{fmt::ts(r.occurred_ms)}</span></div></article>}
-                        }).collect_view().into_any()
-                    }}</div>
-                </section>
-                <section class="card overview-cooldowns">
-                    <header class="card-head"><h2>"模型冷却"</h2><span class="spacer"></span><button disabled=move ||clear_busy.get() ||cooling.get().is_empty() on:click=move |_|clear(None,None)>"解除全部"</button></header>
-                    <div class="metric-list">{move ||{
-                        let rows=cooling.get();
-                        if rows.is_empty(){return view!{<div class="empty">"暂无冷却中的模型"</div>}.into_any();}
-                        rows.into_iter().map(|r|{
-                            let model=r.model.clone();let id=r.channel_id;
-                            let remaining=(r.until_ms-cooldown_now.get()).max(0);
-                            let status=if r.lease_until>cooldown_now.get(){"恢复试用中".to_string()}else if remaining>0{format!("剩余 {}",fmt::span(remaining))}else{"等待恢复试用".into()};
-                            view!{<article class="metric-card cooldown-card"><div class="metric-head"><b>{r.model}</b><button disabled=move ||clear_busy.get() on:click=move |_|clear(Some(model.clone()),Some(id))>"解除冷却"</button></div><div class="cooldown-facts"><span>{format!("渠道：{}",channel_name(Some(id)))}</span><span>{format!("上游：{}",r.upstream)}</span><span class="tag">{status}</span><span>{format!("连续失败：{}",r.failures)}</span></div><p class="cooldown-reason">{r.reason}</p></article>}
                         }).collect_view().into_any()
                     }}</div>
                 </section>

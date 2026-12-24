@@ -480,6 +480,19 @@ async fn updating_a_channel_replaces_headers_and_can_clear_the_key() {
     assert_eq!(v["headers"].as_array().unwrap().len(), 1);
     assert_eq!(v["headers"][0]["name"], "H2", "请求头是整体替换");
 
+    let secret_path = format!("/api/channels/{id}/secret");
+    let (denied, _) = send(test_app(&f), "DELETE", &secret_path, None, None).await;
+    assert!(!denied.is_success());
+    let (status, result) = send(test_app(&f), "DELETE", &secret_path, Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (_, list) = send(test_app(&f), "GET", "/api/channels", Some(&token), None).await;
+    let updated = list["channels"].as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
+    assert_eq!(updated["has_secret"], false);
+    for field in ["name","base_url","headers","enabled","models","max_concurrent","protocols"] {
+        assert_eq!(updated[field], v[field], "{field}");
+    }
+    tokengo_server::db::channels::set_secret(&f.state.conn(), &f.state.secrets, tokengo_shared::ChannelId(id), "sk-2").unwrap();
+
     // 传空串 → 明确清掉密钥
     let (_, v) = send(
         test_app(&f),

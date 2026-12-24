@@ -277,6 +277,27 @@ async fn standard_images_forward_json_and_multipart_and_meter_actual_results() {
             ]
         );
     }
+    // Reject the update *after* reservation. Bound the wait from a different
+    // thread so a synchronous mutex regression cannot hang the test executor.
+    state.conn().execute_batch("CREATE TEMP TRIGGER reject_image_snapshot BEFORE UPDATE OF source_snapshot ON billing_ledger BEGIN SELECT RAISE(ABORT,'snapshot failure'); END;").unwrap();
+    let worker = state.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (status, _) = runtime.block_on(request(
+            &worker, "POST", path, Some(&key), "application/json", input.to_string(),
+        ));
+        let pending: i64 = worker.conn().query_row(
+            "SELECT count(*) FROM billing_ledger WHERE status='reserved'", [], |r| r.get(0),
+        ).unwrap();
+        tx.send((status, pending)).unwrap();
+    });
+    let (status, pending) = rx.recv_timeout(Duration::from_secs(5))
+        .expect("failed image setup must release the database lock before settlement");
+    thread.join().unwrap();
+    assert!(status.is_server_error(), "{status}");
+    assert_eq!(pending, 0);
+    assert_eq!(capture.lock().unwrap().len(), 3, "not sent upstream");
     task.abort();
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();

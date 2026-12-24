@@ -1430,3 +1430,29 @@ async fn account_owner_can_remove_and_restore_key_rate_limits() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
     }
 }
+
+#[tokio::test]
+async fn directory_keeps_login_and_budget_associations_for_each_owner() {
+    let f = Fixture::new();
+    let a = f.user("Directory A");
+    let b = f.user("Directory B");
+    {
+        let c = f.state.conn();
+        let hash = db::sessions::hash_password(PASSWORD).unwrap();
+        db::accounts::create(&c, "directory-a", "A", a, &hash).unwrap();
+        db::accounts::create(&c, "directory-b", "B", b, &hash).unwrap();
+        c.execute("INSERT OR REPLACE INTO billing_budgets(scope,scope_id,spent_micro,currency)
+            VALUES('user',?1,123,'CNY'),('user',?1,456,'USD'),('key',?1,789,'CNY')", [a]).unwrap();
+    }
+    let (status, data, _) = f.admin("GET", "/api/managed-users", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let users = data["users"].as_array().unwrap();
+    for (owner, login) in [(a, "directory-a"), (b, "directory-b")] {
+        let row = users.iter().find(|u| u["id"] == owner).unwrap();
+        assert_eq!(row["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(row["accounts"][0]["username"], login);
+        if owner == a { assert_eq!(row["budget"]["spent_micro"], 123); }
+        else { assert!(row["budget"].is_null()); }
+    }
+    assert_eq!(data["root_accounts"][0]["role"], "root");
+}

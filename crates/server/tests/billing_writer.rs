@@ -248,3 +248,28 @@ fn incomplete_atomic_write_is_not_silently_recovered_as_unknown_usage() {
     assert!(!f.outbox().join(".1.interrupted.tmp").exists());
     assert_eq!(f.row().status, "reserved");
 }
+
+#[test]
+fn waiting_for_outbox_does_not_hold_the_database_or_double_charge() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.outbox()).unwrap();
+    let file = std::fs::File::create(f.outbox().join(".lock")).unwrap();
+    file.lock().unwrap();
+    let mut threads = Vec::new();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+    for _ in 0..2 {
+        let (state, id, ready) = (f.state.clone(), f.id, barrier.clone());
+        threads.push(std::thread::spawn(move || {
+            ready.wait();
+            billing_writer::settle(&state, id, Some(3), Some(4), "ok").unwrap();
+        }));
+    }
+    barrier.wait();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let accessible = f.state.db.try_lock().is_ok();
+    drop(file);
+    for t in threads { t.join().unwrap(); }
+    assert!(accessible, "outbox contention stalled unrelated SQL");
+    assert_eq!(f.row().debit_micro, Some(7));
+    assert_eq!(billing_writer::replay_live(&f.state).unwrap(), 0);
+}

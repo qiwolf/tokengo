@@ -188,11 +188,13 @@ pub fn PolicyEditor(
     prefix: &'static str,
     #[prop(default = false)] admin: bool,
     #[prop(default = false)] key_scope: bool,
+    #[prop(optional)] restricted_services: Option<Signal<bool>>,
     #[prop(default = true)] show_access: bool,
     #[prop(default = true)] show_limits: bool,
     #[prop(default = true)] show_validation: bool,
 ) -> impl IntoView {
     let search = RwSignal::new(String::new());
+    let services_locked = move || restricted_services.is_some_and(|locked|locked.get());
     view! {<div class="policy-editor">
     <Show when=move||show_validation&&validate(&policy.get()).is_err()><p class="banner bad" role="alert">{move||validate(&policy.get()).err().unwrap_or_default()}</p></Show>
     <Show when=move||show_access><div class="account-field"><label for=format!("{prefix}-models")>"模型授权"</label><select id=format!("{prefix}-models") prop:value=move||mode(&policy.get(),"allowed_models") on:change=move|e|set_mode(policy,"allowed_models",&event_target_value(&e))><option value="all">{if key_scope{"继承用户的模型权限"}else{"所有当前及未来模型"}}</option><option value="selected">"仅勾选的模型（未选即禁止）"</option></select></div>
@@ -221,7 +223,8 @@ pub fn PolicyEditor(
         <p class="account-help">{if key_scope{"这些模型不在用户当前的可选范围内。已有的 Key 配置可撤销，实际调用仍受用户授权和模型访问限制。"}else{"这些模型已隐藏、设为仅内部调用或不在当前目录中。保留旧授权不会解除仅内部调用限制；撤销后不再可选。"}}</p>
         <div class="policy-options">{move||authorization_options(&policy.get(),&models.get()).1.into_iter().map(|n|{let label=n.clone();view!{<div class="account-check"><span>{label}</span><button type="button" class="ghost danger" aria-label=format!("撤销 {n} 的已有授权") on:click=move |_|policy.update(|p|revoke_model(p,&n))>"撤销授权"</button></div>}}).collect_view()}</div>
     </details></Show></Show>
-    <div class="account-field"><label for=format!("{prefix}-services")>"透传服务授权"</label><select id=format!("{prefix}-services") prop:value=move||mode(&policy.get(),"allowed_services") on:change=move|e|set_mode(policy,"allowed_services",&event_target_value(&e))><option value="all">{if admin{"保留逐 Key 授权 / 不额外限制"}else{"继承用户授权 / 不额外限制"}}</option><option value="selected">"仅勾选的服务（未选即禁止）"</option></select></div>
+    <div class="account-field"><label for=format!("{prefix}-services")>"透传服务授权"</label><select disabled=services_locked id=format!("{prefix}-services") prop:value=move||mode(&policy.get(),"allowed_services") on:change=move|e|set_mode(policy,"allowed_services",&event_target_value(&e))><option value="all">{if admin{"保留逐 Key 授权 / 不额外限制"}else{"继承用户授权 / 不额外限制"}}</option><option value="selected">"仅勾选的服务（未选即禁止）"</option></select></div>
+    <Show when=services_locked><p class="account-help">"此 Key 已限定透传服务，只能缩小范围。如需恢复继承，请联系管理员。"</p></Show>
     <p class="account-help">{if admin{"为用户勾选服务后，其 Key 可继承使用；Key 中的勾选只会缩小范围。保留旧的逐 Key 模式不会自动授予全部服务。"}else{"服务和模型分别授权；此处只能缩小管理员授予的服务范围。"}}</p>
     <Show when=move||!policy.get()["allowed_services"].is_null()><div class="policy-options">{move||{let p=policy.get();let current=p["allowed_services"].as_array().cloned().unwrap_or_default();service_options(&p,&services.get()).0.into_iter().map(|(id,label)|{let checked=current.contains(&json!(id));view!{<label class="account-check"><input type="checkbox" prop:checked=checked on:change=move|e|toggle(policy,"allowed_services",json!(id),event_target_checked(&e))/>{label}</label>}}).collect_view()}}</div>
     <Show when=move||service_options(&policy.get(),&services.get()).0.is_empty()><p class="account-help">"没有可新增授权的已启用服务。已有授权保留；管理员可到“透传服务”添加或启用。"</p></Show>

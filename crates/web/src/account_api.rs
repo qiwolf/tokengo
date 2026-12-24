@@ -322,6 +322,17 @@ mod usage_statistics_request_tests {
         assert!(!state.accepts(first.0));
     }
     #[test]
+    fn explicit_query_replaces_same_filter_even_after_failure() {
+        let mut state=UsageStatisticsRequest::default();
+        let first=state.begin("start_at=10",false).unwrap();
+        let next=state.begin("start_at=10",true).unwrap();
+        assert!(!state.accepts(first.0));
+        state.failed(next.0);
+        assert!(state.begin("start_at=10&before_id=3",false).is_none());
+        let retry=state.begin("start_at=10",true).unwrap();
+        assert!(state.accepts(retry.0));
+    }
+    #[test]
     fn changed_filters_reject_old_slow_results_and_errors() {
         let mut state=UsageStatisticsRequest::default();
         let old=state.begin("start_at=10&model=old",false).unwrap();

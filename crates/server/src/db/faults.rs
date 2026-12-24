@@ -89,12 +89,13 @@ pub fn rows(c: &Connection) -> Result<Vec<Row>> {
     Ok(out)
 }
 pub fn has_fault(c: &Connection, id: i64, model: Option<&str>) -> Result<bool> {
-    Ok(rows(c)?.iter().any(|r| {
-        r.channel_id == id
-            && model
-                .map(|m| r.model.is_empty() || r.model == tokengo_shared::normalize_model_name(m))
-                .unwrap_or(true)
-    }))
+    let name = model.map(tokengo_shared::normalize_model_name);
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM channel_faults f JOIN channels c
+         ON c.id=f.channel_id AND c.fault_revision=f.revision
+         WHERE f.channel_id=?1 AND (?2 IS NULL OR f.model IN ('',?2)))",
+        params![id, name], |r| r.get(0),
+    )?)
 }
 pub fn blocked(c: &Connection, id: i64, model: &str, now: i64) -> Result<bool> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM channel_faults f JOIN channels c ON c.id=f.channel_id AND c.fault_revision=f.revision WHERE f.channel_id=?1 AND (model='' OR model=?2) AND (lease_until>?3 OR (ready=0 AND (retry_at=0 OR retry_at>?3))))",params![id,tokengo_shared::normalize_model_name(model),now],|r|r.get(0))?)
@@ -130,13 +131,16 @@ pub fn claim(c: &Connection, id: i64, model: &str, rev: i64, now: i64) -> Result
         revision: rev,
         leases: Vec::new(),
     };
-    for r in rows(c)?.into_iter().filter(|r| {
-        r.channel_id == id
-            && (r.model.is_empty() || r.model == tokengo_shared::normalize_model_name(model))
-    }) {
-        c.execute("UPDATE channel_faults SET lease_until=?3,generation=generation+1 WHERE channel_id=?1 AND model=?2",params![id,r.model,now+660000])?;
-        p.leases.push((r.model, r.generation + 1));
-    }
+    // Return only the leases actually acquired for this channel and revision.
+    let mut update = c.prepare_cached(
+        "UPDATE channel_faults SET lease_until=?1,generation=generation+1
+         WHERE channel_id=?2 AND revision=?3 AND model IN ('',?4)
+         RETURNING model,generation",
+    )?;
+    p.leases = update.query_map(
+        params![now + 660000, id, rev, tokengo_shared::normalize_model_name(model)],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?.collect::<rusqlite::Result<_>>()?;
     Ok(Some(p))
 }
 pub fn suspend(
@@ -260,6 +264,14 @@ mod tests {
             .unwrap();
         suspend(&c, &p, "a", Fault::Model, "model", 6).unwrap();
         assert!(!blocked(&c, 1, "b", 7).unwrap());
+        assert!(has_fault(&c, 1, None).unwrap());
+        assert!(has_fault(&c, 1, Some("a")).unwrap());
+        assert!(!has_fault(&c, 1, Some("b")).unwrap());
+        let rev = revision(&c, 1).unwrap();
+        let other = claim(&c, 1, "b", rev, 8).unwrap().unwrap();
+        assert!(!other.recovering());
+        complete(&c, &other, true).unwrap();
+        assert!(blocked(&c, 1, "a", 9).unwrap());
     }
     #[test]
     fn old_config_cannot_suspend_new_key() {

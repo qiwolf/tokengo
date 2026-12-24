@@ -154,7 +154,7 @@ async fn flush_accounting(state: Arc<AppState>) -> anyhow::Result<()> {
             st.drain_writes();
             let pending = st.pending_writes();
             if pending == 0 {
-                tokengo_server::billing_writer::replay(&st.conn(), &st.cfg.db_path)?;
+                tokengo_server::billing_writer::replay_live(&st)?;
             }
             Ok(pending)
         })

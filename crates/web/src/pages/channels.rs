@@ -165,10 +165,8 @@ pub(crate) fn duplicate_client_names(rows: &[ModelPair]) -> Vec<String> {
     dup
 }
 
-/// 面板上「同时最多几发」那一格：填了数字就用它，填了乱七八糟的东西就当 0（不限），
-/// 不能因为一格填错让整张表单存不下去。
-fn parse_cap(text: &str) -> u32 {
-    text.trim().parse::<u32>().unwrap_or(0)
+fn parse_cap(text: &str) -> Result<u32, &'static str> {
+    text.trim().parse::<u32>().map_err(|_| "并发数应为 0 至 4294967295 的整数，0 表示不限。")
 }
 
 /// 表单 → 要提交的映射表：两头空白去掉、空名字的行丢掉，并如实回报丢了几条。
@@ -281,7 +279,7 @@ pub fn Connections(
     let m_open = RwSignal::new(None::<String>);
 
     // 「测一下能不能看图」的状态：(渠道 id, 给人看的结果, 好不好)
-    let vt_msg = RwSignal::new(None::<(i64, String, bool)>);
+    let vt_msg = RwSignal::new(None::<(i64, String, String, bool)>);
     let vt_busy = RwSignal::new(None::<i64>);
 
     // 表单字段
@@ -307,7 +305,18 @@ pub fn Connections(
     let form_ver = RwSignal::new(0u32);
 
     // 重新进表单：清掉上一次拉的清单，免得看着像这条渠道的
+    // A reopened editor for the same channel is a different draft.
+    let editor_generation = RwSignal::new(0u64);
+    let catalog_generation = RwSignal::new(0u64);
     let reset_pull = move || {
+        editor_generation.update(|n| *n += 1);
+        catalog_generation.update(|n| *n += 1);
+        pulling.set(false);
+        vt_busy.set(None);
+        vt_msg.set(None);
+        mutation_error.set(String::new());
+        new_alias.set(String::new());
+        catalog_kind.set("all".into());
         pulled.set(Vec::new());
         cat_at.set(0);
         pull_msg.set(None);
@@ -321,11 +330,7 @@ pub fn Connections(
         wasm_bindgen_futures::spawn_local(async move {
             match api::channels().await {
                 Ok(v) => {
-                    rows.set(
-                        v.into_iter()
-                            .filter(|c| c.provider_id == provider_id)
-                            .collect(),
-                    );
+                    rows.set(v);
                     err.set(None);
                 }
                 Err(e) => {
@@ -394,11 +399,13 @@ pub fn Connections(
         // （有的上游要花钱、有限流），也让人一眼看见「上次问到几点」。
         // 要刷新得点上面那个按钮 —— 面板不替你偷偷问上游。
         let id = l.id;
+        let generation = catalog_generation.get_untracked();
         wasm_bindgen_futures::spawn_local(async move {
             let Ok(r) = api::channel_catalog(id).await else {
                 return;
             };
-            if form.get_untracked() != Form::Edit(id) {
+            if catalog_generation.try_get_untracked()!=Some(generation)
+                || form.try_get_untracked()!=Some(Form::Edit(id)) {
                 return; // 这期间又打开了别的渠道/新表单，别把它的界面覆盖掉
             }
             cat_at.set(r.fetched_at);
@@ -443,7 +450,14 @@ pub fn Connections(
         let (models, skipped) = mappings_to_save(&f_models.get_untracked());
         let enabled = f_enabled.get_untracked();
         let unwrap = f_unwrap.get_untracked();
-        let cap = parse_cap(&f_cap_text.get_untracked());
+        let cap = match parse_cap(&f_cap_text.get_untracked()) {
+            Ok(cap) => cap,
+            Err(message) => {
+                tab.set(TAB_BASIC.into());
+                mutation_error.set(message.into());
+                return;
+            }
+        };
         let protocols = match crate::admin_api::protocols(&f_protocols.get_untracked()) {
             Ok(v) => v,
             Err(e) => {
@@ -538,45 +552,16 @@ pub fn Connections(
 
     let clear_key = move |_| {
         if mutating.get_untracked(){return;}
-        if !web_sys::window().and_then(|w|w.confirm_with_message("清空此连接已保存的上游密钥？使用它的模型调用可能立即失败。此操作无法恢复原密钥。").ok()).unwrap_or(false){return;}
+        if !web_sys::window().and_then(|w|w.confirm_with_message("只清空此连接已保存的上游密钥？其他修改不会提交。使用它的模型调用可能立即失败。此操作无法恢复原密钥。").ok()).unwrap_or(false){return;}
         mutation_error.set(String::new());
         let Form::Edit(id) = form.get_untracked() else {
             return;
         };
-        let name = f_name.get_untracked();
-        let url = f_url.get_untracked();
-        let enabled = f_enabled.get_untracked();
-        let unwrap = f_unwrap.get_untracked();
-        let cap = parse_cap(&f_cap_text.get_untracked());
-        let protocols = match crate::admin_api::protocols(&f_protocols.get_untracked()) {
-            Ok(v) => v,
-            Err(e) => {
-                protocol_error.set(e);
-                tab.set(TAB_BASIC.to_string());
-                return;
-            }
-        };
-        protocol_error.set(String::new());
-        let headers = f_headers.get_untracked();
-        let (models, _) = mappings_to_save(&f_models.get_untracked());
         mutating.set(true);
         wasm_bindgen_futures::spawn_local(async move {
-            // 传空串 = 明确清掉密钥
-            match api::save_channel(
-                Some(id),
-                &name,
-                &url,
-                enabled,
-                unwrap,
-                cap,
-                Some(""),
-                &headers,
-                &models,
-                &protocols,
-            )
-            .await
-            {
+            match api::call("DELETE", &format!("/api/channels/{id}/secret"), None).await {
                 Ok(_) => {
+                    f_key.set(String::new());
                     f_key_note.set("已清空这条渠道的密钥。");
                     ctx.say("密钥已清空");
                     reload();
@@ -596,6 +581,8 @@ pub fn Connections(
     // 上移 / 下移一位。顺序全站只有一份（`channels.priority`）：一个模型名下先试哪条、
     // 「模型」页上显示的顺序，都跟着它走 —— 所以只在「渠道」页调。
     let move_one = move |l: Channel, up: bool| {
+        if busy.get_untracked(){return;}
+        busy.set(true);
         wasm_bindgen_futures::spawn_local(async move {
             match api::move_channel(l.id, up).await {
                 Ok(()) => {
@@ -606,6 +593,7 @@ pub fn Connections(
                 }
                 Err(e) => {
                     ctx.note_err(&e);
+                    busy.set(false);
                     ctx.say(format!("挪不动：{}", e.message));
                 }
             }
@@ -721,9 +709,10 @@ pub fn Connections(
             ctx.say("这一条没有客户端名字，先填上再测");
             return;
         }
+        let generation = editor_generation.get_untracked();
         vt_busy.set(Some(channel_id));
         vt_msg.set(Some((
-            channel_id,
+            channel_id, model.clone(),
             format!("正在给「{model}」真发一张图（问它左上角是什么颜色）…"),
             true,
         )));
@@ -734,7 +723,10 @@ pub fn Connections(
             } else {
                 Some(up.as_str())
             };
-            match api::vision_test(channel_id, &model, up_arg).await {
+            let result = api::vision_test(channel_id, &model, up_arg).await;
+            if editor_generation.try_get_untracked()!=Some(generation)
+                || form.try_get_untracked()!=Some(Form::Edit(channel_id)) {return;}
+            match result {
                 Ok(r) => {
                     vt_busy.set(None);
                     let mut s = if r.ok {
@@ -781,12 +773,12 @@ pub fn Connections(
                             );
                         }
                     }
-                    vt_msg.set(Some((channel_id, s, r.ok)));
+                    vt_msg.set(Some((channel_id, model, s, r.ok)));
                 }
                 Err(e) => {
                     vt_busy.set(None);
                     ctx.note_err(&e);
-                    vt_msg.set(Some((channel_id, format!("测不了：{}", e.message), false)));
+                    vt_msg.set(Some((channel_id, model, format!("测不了：{}", e.message), false)));
                 }
             }
         });
@@ -798,10 +790,15 @@ pub fn Connections(
             ctx.say("这条渠道还没保存：先点「保存」，再用它自己的 URL 和密钥去问上游");
             return;
         };
+        catalog_generation.update(|n| *n += 1);
+        let generation = catalog_generation.get_untracked();
         pulling.set(true);
         pull_msg.set(Some(("正在问上游要模型清单…".into(), true)));
         wasm_bindgen_futures::spawn_local(async move {
-            match api::refresh_channel_metadata(id).await {
+            let result = api::refresh_channel_metadata(id).await;
+            if catalog_generation.try_get_untracked()!=Some(generation)
+                || form.try_get_untracked()!=Some(Form::Edit(id)) {return;}
+            match result {
                 Ok(r) => {
                     pulling.set(false);
                     let mut s = if r.ok {
@@ -946,7 +943,7 @@ pub fn Connections(
             <div class="chan-list">
                 {move || {
                     let v = rows.get();
-                    if v.is_empty() {
+                    if !v.iter().any(|c|c.provider_id==provider_id) {
                         return view! {
                             <div class="empty">
                                 <p>"此服务商还没有连接。"</p>
@@ -955,9 +952,13 @@ pub fn Connections(
                         }.into_any();
                     }
                     let total = v.len();
+                    let names=v.iter().map(|c|format!("{} · {}",c.provider_name.as_deref().unwrap_or("未分组"),c.name)).collect::<Vec<_>>();
                     v.into_iter()
                         .enumerate()
+                        .filter(|(_,c)|c.provider_id==provider_id)
                         .map(|(idx, l)| {
+                            let up_title=idx.checked_sub(1).map(|i|format!("全局上移，与 {} 交换",names[i])).unwrap_or_else(||"已是全局第一位".into());
+                            let down_title=names.get(idx+1).map(|n|format!("全局下移，与 {n} 交换")).unwrap_or_else(||"已是全局最后一位".into());
                             let display_name=credential_labels.get().get(&l.id).cloned().unwrap_or_else(||"上游接入".into());
                             let key_enabled=credential_states.get().get(&l.id).copied();
                             let l2 = l.clone();
@@ -983,7 +984,7 @@ pub fn Connections(
                                 <div class="chan-card">
                                     <div class="chan-head">
                                         <span class="chan-id">
-                                            {format!("优先顺序 {}",idx+1)}
+                                            {format!("全局顺序 {} / {}",idx+1,total)}
                                         </span>
                                         <b class="chan-name">{display_name}</b>{key_enabled.map(|enabled|view!{<span class=if enabled{"tag ok"}else{"tag warn"}>{if enabled{"Key 已启用"}else{"Key 已停用"}}</span>})}{(!l.account_status.is_empty()).then(||view!{<span class="tag warn">{l.account_status.clone()}</span>})}
                                         <span class="spacer"></span>
@@ -1029,16 +1030,16 @@ pub fn Connections(
                                     <div class="chan-actions">
                                         <button type="button"
                                             class="ghost"
-                                            disabled=first_one
-                                            title="调整全局连接优先级：请求会更早尝试，可能跨服务商连接"
+                                            disabled=move||first_one||busy.get()
+                                            aria-label=up_title.clone() title=up_title
                                             on:click=move |_| move_one(l_up.clone(), true)
                                         >
                                             "↑"
                                         </button>
                                         <button type="button"
                                             class="ghost"
-                                            disabled=last_one
-                                            title="调整全局连接优先级：请求会更晚尝试，可能跨服务商连接"
+                                            disabled=move||last_one||busy.get()
+                                            aria-label=down_title.clone() title=down_title
                                             on:click=move |_| move_one(l_down.clone(), false)
                                         >
                                             "↓"
@@ -1536,6 +1537,7 @@ pub fn Connections(
                                                                     // 箭头右边那个名字要跟着输入框走 —— 用一个只更新
                                                                     // 这个文本节点的闭包，别让它把整块详情重排（会丢焦点）
                                                                     let map_field = n_field.clone();
+                                                                    let feedback_model = n_field.clone();
                                                                     view! {
                                                                         <div class="m-detail">
                                                                             <div class="m-map">
@@ -1614,7 +1616,7 @@ pub fn Connections(
                                                                             </p>
                                                                             {move || {
                                                                                 match vt_msg.get() {
-                                                                                    Some((id, text, ok)) if Some(id) == channel_id => {
+                                                                                    Some((id, tested, text, ok)) if Some(id) == channel_id && tested == feedback_model => {
                                                                                         view! {
                                                                                             <div class=if ok { "banner ok" } else { "banner bad" }>
                                                                                                 {text}
@@ -1665,6 +1667,13 @@ pub fn Connections(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_concurrency_never_degrades_to_unlimited() {
+        assert_eq!(parse_cap(" 0 "), Ok(0));
+        assert_eq!(parse_cap("17"), Ok(17));
+        for value in ["", "-1", "1.5", "4294967296"] {assert!(parse_cap(value).is_err());}
+    }
 
     #[test]
     fn protocol_controls_preserve_flags_and_native_order() {

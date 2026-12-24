@@ -31,7 +31,7 @@ impl PolicyDraft {
             if self.targets.iter().enumerate().any(|(i,n)|*n<=0 || self.targets[..i].contains(n)) {return Err("上游 Key 选择重复或已失效，请重新读取策略".into());}
             result["channel_ids"]=json!(self.targets);
         }
-        for (key,label,raw,min,max) in [("retry_times","每个目标重试次数",&self.retry,0,2),("reprobe_interval_ms","回切检查间隔",&self.reprobe,0,86_400_000),("attempt_timeout_ms","流式首包等待时间",&self.attempt,1,3_600_000),("nonstream_timeout_ms","非流式等待时间",&self.nonstream,1,3_600_000),("request_budget_ms","单次请求总时限",&self.budget,1,3_600_000)] {
+        for (key,label,raw,min,max) in [("retry_times","每个目标重试次数",&self.retry,0,2),("reprobe_interval_ms","回切检查间隔",&self.reprobe,0,86_400_000),("attempt_timeout_ms","流式首包及后续空闲等待时间",&self.attempt,1,3_600_000),("nonstream_timeout_ms","非流式等待时间",&self.nonstream,1,3_600_000),("request_budget_ms","请求等待预算",&self.budget,1,3_600_000)] {
             if raw.trim().is_empty(){continue;}
             let n=raw.trim().parse::<u64>().map_err(|_|format!("{label}请输入整数"))?;
             if !(min..=max).contains(&n){return Err(format!("{label}应在 {min} 到 {max} 之间"));}
@@ -112,17 +112,21 @@ pub fn RoutePolicy(ctx: Ctx, open: RwSignal<bool>, #[prop(optional)] saving: Opt
     let channels=RwSignal::new(Vec::<Channel>::new());
     let key_labels=RwSignal::new(BTreeMap::<i64,String>::new());
     let busy=RwSignal::new(true);
-    Effect::new(move |_|{if let Some(shared)=saving{shared.set(busy.get());}});
+    let tasks=crate::page_tasks::PageTasks::new();
     let error=RwSignal::new(String::new());
     let message=RwSignal::new(String::new());
-    leptos::task::spawn_local(async move {
+    tasks.spawn(async move {
         let r=crate::api::model_routes().await;
         let c=crate::api::channels().await;
         match (r,c){(Ok(r),Ok(c))=>{
             let providers:BTreeSet<_>=c.iter().filter_map(|row|row.provider_id).collect();
             let mut labels=BTreeMap::new();
-            for provider in providers {
-                match api::request("GET",&format!("/api/providers/{provider}/credentials"),None).await {
+            use futures_util::StreamExt;
+            let mut requests=futures_util::stream::iter(providers).map(|provider|async move {
+                api::request("GET",&format!("/api/providers/{provider}/credentials"),None).await
+            }).buffer_unordered(4);
+            while let Some(result)=requests.next().await {
+                match result {
                     Ok(v)=>for (position,row) in api::rows(&v,"credentials").into_iter().enumerate(){
                         let label=crate::provider_api::credential_label(&row,position);
                         if let Some(ids)=row["source_ids"].as_array(){for id in ids.iter().filter_map(Value::as_i64){labels.insert(id,label.clone());}}
@@ -139,7 +143,7 @@ pub fn RoutePolicy(ctx: Ctx, open: RwSignal<bool>, #[prop(optional)] saving: Opt
         model.set(name.clone());loaded.set(None);error.set(String::new());message.set(String::new());
         if name.is_empty(){return;}
         busy.set(true);
-        leptos::task::spawn_local(async move {
+        tasks.spawn(async move {
             match api::request("GET",&format!("/api/model-routing?model={}",api::encode(&name)),None).await {
                 Ok(v)=>{let d=PolicyDraft::read(&v["policy"]);draft.set(d.clone());saved.set(d);loaded.set(Some(name));message.set("已读取已保存的策略。留空或选择继承的项目沿用全局设置。".into());},
                 Err(e)=>{ctx.note_err(&e);error.set(e.message);}
@@ -157,8 +161,9 @@ pub fn RoutePolicy(ctx: Ctx, open: RwSignal<bool>, #[prop(optional)] saving: Opt
             if selected.is_empty() || !selected.iter().any(|id|declared.contains(id)) {error.set("请至少勾选一个已接入此模型的上游 Key。".into());return;}
         }
         let payload=if delete{None}else{match draft.get_untracked().payload(){Ok(v)=>Some(v),Err(e)=>{error.set(e);return;}}};
+        if let Some(shared)=saving{shared.set(true);}
         busy.set(true);error.set(String::new());message.set(String::new());
-        leptos::task::spawn_local(async move {
+        tasks.spawn(async move {
             let path=format!("/api/model-routing?model={}",api::encode(&name));
             match api::request(if delete{"DELETE"}else{"PUT"},&path,payload).await {
                 Ok(_)=>match api::request("GET",&path,None).await {
@@ -167,13 +172,14 @@ pub fn RoutePolicy(ctx: Ctx, open: RwSignal<bool>, #[prop(optional)] saving: Opt
                 },
                 Err(e)=>{ctx.note_err(&e);error.set(e.message);}
             }
+            if let Some(shared)=saving{shared.set(false);}
             busy.set(false);
         });
     };
     view!{<section class="admin-section route-policy-form"><p class="muted small">"为指定的本地模型选择服务商顺序、可用 Key 范围、重试与超时。只使用该模型已接入且勾选的 Key。"</p>
     <fieldset disabled=move||busy.get()><label for="routing-model">"选择本地模型"<select id="routing-model" prop:value=model on:change=move|e|load(event_target_value(&e))><option value="">"请选择模型"</option>{move||routes.get().into_iter().filter(|r|r.name!="auto").map(|r|view!{<option value=r.name.clone()>{r.name.clone()}</option>}).collect_view()}</select></label>
     <Show when=move||loaded.get().is_some()><h3>"服务商顺序与 Key 范围"</h3><label class="pick"><input type="checkbox" prop:checked=move||draft.get().ordered on:change=move|e|{let checked=event_target_checked(&e);draft.update(|d|{d.ordered=checked;if checked && d.targets.is_empty(){let name=loaded.get_untracked().unwrap_or_default();d.targets=routes.get_untracked().iter().find(|r|r.name==name).map(|r|r.declared_by.clone()).unwrap_or_default();}});}/>"单独设置此模型的服务商顺序与 Key 范围"</label>
-    <p class="muted small">"未勾选时继承全局设置。勾选后可调整服务商整组的先后顺序，并选择组内可用 Key。未启用下方本地等权轮询时，同一服务商内部按渠道设置的 Key 策略、优先级及用户粘性选择，不按这里的 Key 展示顺序调用。已停用的渠道或 Key 不会参与请求。"</p>
+    <p class="muted small">"未勾选时继承全局设置。勾选后可调整服务商整组的先后顺序，并选择组内可用 Key。未启用下方本地等权轮询时，同一服务商内部按渠道的 Key 策略、当前负载和优先级选择。已停用的渠道或 Key 不会参与请求。"</p>
     <Show when=move||draft.get().ordered>{move||{
         let name=loaded.get().unwrap_or_default();let ids=routes.get().iter().find(|r|r.name==name).map(|r|r.declared_by.clone()).unwrap_or_default();
         let available:Vec<_>=channels.get().into_iter().filter(|c|ids.contains(&c.id)).collect();
@@ -218,10 +224,10 @@ pub fn RoutePolicy(ctx: Ctx, open: RwSignal<bool>, #[prop(optional)] saving: Opt
     <NumberOverride id="routing-reprobe" label="回切检查间隔（毫秒，0–86400000）" value=Signal::derive(move||draft.get().reprobe) set=Callback::new(move|v|draft.update(|d|d.reprobe=v)) max=86_400_000/>
     <label for="routing-probe">"失败后自动探测恢复"<select id="routing-probe" prop:value=move||draft.get().probe on:change=move|e|draft.update(|d|d.probe=event_target_value(&e))><option value="">"继承全局"</option><option value="true">"启用"</option><option value="false">"停用"</option></select></label>
     <label for="routing-auto">"参与 auto 自动模型选择"<select id="routing-auto" prop:value=move||draft.get().auto on:change=move|e|draft.update(|d|d.auto=event_target_value(&e))><option value="">"继承全局"</option><option value="true">"参与"</option><option value="false">"不参与"</option></select></label></div>
-    <h3>"等待时间"</h3><p class="muted small">"单位为毫秒（1000 毫秒 = 1 秒），各项范围 1–3600000；留空继承全局设置。"</p><div class="form-grid">
-    <NumberOverride id="routing-attempt" label="流式首包等待时间" value=Signal::derive(move||draft.get().attempt) set=Callback::new(move|v|draft.update(|d|d.attempt=v)) min=1 max=3_600_000/>
+    <h3>"等待时间"</h3><p class="muted small">"单位为毫秒（1000 毫秒 = 1 秒），各项范围 1–3600000，留空继承全局设置。请求等待预算限制等待与重试，持续输出的流不会因预算到期被强制截断。"</p><div class="form-grid">
+    <NumberOverride id="routing-attempt" label="流式首包及后续空闲等待时间" value=Signal::derive(move||draft.get().attempt) set=Callback::new(move|v|draft.update(|d|d.attempt=v)) min=1 max=3_600_000/>
     <NumberOverride id="routing-nonstream" label="非流式等待时间" value=Signal::derive(move||draft.get().nonstream) set=Callback::new(move|v|draft.update(|d|d.nonstream=v)) min=1 max=3_600_000/>
-    <NumberOverride id="routing-budget" label="单次请求总时限" value=Signal::derive(move||draft.get().budget) set=Callback::new(move|v|draft.update(|d|d.budget=v)) min=1 max=3_600_000/>
+    <NumberOverride id="routing-budget" label="请求等待预算" value=Signal::derive(move||draft.get().budget) set=Callback::new(move|v|draft.update(|d|d.budget=v)) min=1 max=3_600_000/>
     </div><div class="toolbar"><button type="button" class="primary" on:click=move|_|apply(false)>"保存策略"</button><button type="button" class="ghost" on:click=move|_|{draft.set(saved.get_untracked());error.set(String::new());message.set("已取消未保存的修改，恢复为上次读取的策略。".into());}>"取消修改"</button><button type="button" class="ghost" on:click=move|_|apply(true)>"全部恢复继承全局"</button><button type="button" class="ghost" on:click=move|_|load(model.get_untracked())>"重新读取"</button></div></Show></fieldset>
     <p role="alert">{move||error.get()}</p><p role="status">{move||if busy.get(){"正在读取或保存策略…".into()}else{message.get()}}</p></section>}
 }

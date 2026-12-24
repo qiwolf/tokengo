@@ -80,14 +80,16 @@ fn budget(c: &Connection, scope: &str, id: i64) -> db::Result<Option<billing::Bu
         .next())
 }
 fn user_view(c: &Connection, u: &identity::User) -> db::Result<Value> {
+    let accounts: Vec<_> = credentials::accounts(c)?.into_iter()
+        .filter(|a| a.user_id == Some(u.id)).collect();
+    user_with_details(u, &accounts, budget(c, "user", u.id)?.as_ref())
+}
+fn user_with_details(
+    u: &identity::User, accounts: &[credentials::Account], budget: Option<&billing::Budget>,
+) -> db::Result<Value> {
     let mut value = serde_json::to_value(u).map_err(dbbad)?;
-    value["accounts"] = json!(
-        credentials::accounts(c)?
-            .into_iter()
-            .filter(|a| a.user_id == Some(u.id))
-            .collect::<Vec<_>>()
-    );
-    value["budget"] = json!(budget(c, "user", u.id)?);
+    value["accounts"] = json!(accounts);
+    value["budget"] = json!(budget);
     value["budget_enforcement"] = json!(false);
     Ok(value)
 }
@@ -115,13 +117,26 @@ fn full(c: &Connection) -> db::Result<()> {
 async fn list(root: ManagementGrant, State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
     let c = state.conn();
     require_root(&root, &c)?;
-    let users = identity::users(&c)?
-        .iter()
-        .map(|u| user_view(&c, u))
-        .collect::<db::Result<Vec<_>>>()?;
-    Ok(Json(
-        json!({"users":users,"root_accounts":credentials::accounts(&c)?.into_iter().filter(|a|a.role=="root").collect::<Vec<_>>()}),
-    ))
+    let users = identity::users(&c)?;
+    let accounts = credentials::accounts(&c)?;
+    let budgets = billing::user_budgets(&c)?;
+    drop(c);
+
+    let mut by_owner = std::collections::HashMap::<i64, Vec<_>>::new();
+    let mut roots = Vec::new();
+    for account in accounts {
+        if account.role == "root" {
+            roots.push(account.clone());
+        }
+        if let Some(owner) = account.user_id {
+            by_owner.entry(owner).or_default().push(account);
+        }
+    }
+    let users = users.iter().map(|u| {
+        let accounts = by_owner.get(&u.id).map(Vec::as_slice).unwrap_or_default();
+        user_with_details(u, accounts, budgets.get(&u.id))
+    }).collect::<db::Result<Vec<_>>>()?;
+    Ok(Json(json!({"users":users,"root_accounts":roots})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

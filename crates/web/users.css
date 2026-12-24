@@ -40,7 +40,9 @@
  .users-page .users-toolbar > .account-field { width:100%; }
  .users-page .users-table td:last-child { width:auto; white-space:normal; }
  .users-page .users-row-actions { flex-wrap:wrap; }
- .users-page .users-directory-footer { align-items:flex-start; }
+ .users-page .users-directory-footer { align-items:flex-start; flex-wrap:wrap; gap:8px; }
+ .users-page .users-directory-footer > span { flex:1 1 150px; min-width:0; overflow-wrap:anywhere; }
+ .users-page .users-directory-footer > button { flex:none; white-space:nowrap; }
  .users-page .module-dialog:has(.user-workspace) { width:calc(100% - 16px); }
  .user-workspace .user-identity { padding:16px; flex-wrap:wrap; }
  .user-workspace .user-identity > div { flex-basis:100%; }

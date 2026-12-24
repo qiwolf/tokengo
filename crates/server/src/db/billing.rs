@@ -195,6 +195,16 @@ pub fn budgets_currency(conn:&Connection,scope:Option<&str>,id:Option<i64>,curre
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(out)
 }
+/// One uncapped lookup for the managed-user directory, matching budget("user", id).
+pub fn user_budgets(conn: &Connection) -> Result<std::collections::HashMap<i64, Budget>> {
+    let mut query = conn.prepare(
+        "SELECT scope,scope_id,limit_micro,spent_micro,reserved_micro,frozen,currency
+         FROM billing_budgets WHERE scope='user' AND currency='CNY'",
+    )?;
+    let rows = query.query_map([], budget_row)?;
+    Ok(rows.map(|row| row.map(|b| (b.scope_id, b))).collect::<rusqlite::Result<_>>()?)
+}
+
 /// Read only this owner's Key budgets, without the generic administration list cap.
 /// Key-list responses must not turn every row into another HTTP round trip.
 pub fn key_budgets_for_user(conn: &Connection, user_id: i64) -> Result<Vec<Budget>> {
@@ -708,9 +718,12 @@ pub fn usage_summary_with_catalog(conn:&Connection,q:&UsageQuery,catalog:Option<
     let (predicate,args)=usage_predicates(q,state,catalog,false)?;
     // Separate grouped request count preserves the covering owner index plan
     // for lifetime queries rather than creating a COUNT(DISTINCT) temp tree.
+    // Diagnostics have no parent request (sentinel 0). Each recorded attempt is
+    // independent. Count these in the aggregate pass, retaining the grouped index
+    // scan for regular requests and their retries.
     let table=usage_summary_table(q);
     let money=if usage_currency(q)?=="all" {"NULL"}else{"coalesce(sum(debit_micro),0)"};
-    let sql=format!("SELECT (SELECT count(*) FROM (SELECT request_id FROM {table} WHERE request_id IS NOT NULL{predicate} GROUP BY request_id)),count(*),coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),coalesce(sum(billing_unit='token' AND input_tokens IS NULL),0),coalesce(sum(billing_unit='token' AND output_tokens IS NULL),0),coalesce(sum(price_id IS NULL AND request_price_id IS NULL AND unit_price_id IS NULL),0),{money},coalesce(sum(debit_micro IS NULL),0){USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate}");
+    let sql=format!("SELECT (SELECT count(*) FROM (SELECT request_id FROM {table} WHERE request_id<>0{predicate} GROUP BY request_id))+count(CASE WHEN request_id=0 THEN 1 END),count(*),coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),coalesce(sum(billing_unit='token' AND input_tokens IS NULL),0),coalesce(sum(billing_unit='token' AND output_tokens IS NULL),0),coalesce(sum(price_id IS NULL AND request_price_id IS NULL AND unit_price_id IS NULL),0),{money},coalesce(sum(debit_micro IS NULL),0){USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate}");
     let bindings=args.iter().chain(args.iter());
     let summary=conn.query_row(&sql,rusqlite::params_from_iter(bindings),|r| {
         let input_tokens:i64=r.get(2)?;
@@ -836,14 +849,14 @@ fn usage_analytics_at(conn:&Connection,q:&UsageQuery,catalog:Option<&serde_json:
     analytics.buckets=(0..count).map(|i|UsageBucket{start_at:start+i*bucket_seconds,known_debit_micro:(currency!="all").then_some(0),amounts_by_currency:empty_usage_amounts(currency),..Default::default()}).collect();
     let mut bindings=vec![rusqlite::types::Value::Integer(start*1000),rusqlite::types::Value::Integer(bucket_seconds*1000)];
     bindings.extend(args.iter().cloned());
-    let sql=format!("SELECT (created_ms-?)/? AS bucket,count(DISTINCT request_id),count(*),coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),{money},coalesce(sum(billing_unit='token' AND input_tokens IS NULL),0),coalesce(sum(billing_unit='token' AND output_tokens IS NULL),0){USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate} GROUP BY bucket ORDER BY bucket");
+    let sql=format!("SELECT (created_ms-?)/? AS bucket,count(DISTINCT NULLIF(request_id,0))+count(CASE WHEN request_id=0 THEN 1 END),count(*),coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),{money},coalesce(sum(billing_unit='token' AND input_tokens IS NULL),0),coalesce(sum(billing_unit='token' AND output_tokens IS NULL),0){USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate} GROUP BY bucket ORDER BY bucket");
     let mut statement=conn.prepare(&sql)?;
     let buckets=statement.query_map(rusqlite::params_from_iter(bindings),|r|{
         let input_tokens:i64=r.get(3)?;let output_tokens:i64=r.get(4)?;
         Ok((r.get::<_,i64>(0)?,UsageBucket{start_at:0,request_count:r.get(1)?,ledger_count:r.get(2)?,input_tokens,output_tokens,total_tokens:input_tokens.saturating_add(output_tokens),known_debit_micro:r.get(5)?,amounts_by_currency:usage_row_amounts(r,8,r.get(2)?,currency)?,unknown_input_entries:r.get(6)?,unknown_output_entries:r.get(7)?}))
     })?;
     for row in buckets {let(index,mut bucket)=row?;if let Some(slot)=analytics.buckets.get_mut(index as usize) {bucket.start_at=slot.start_at;*slot=bucket;}}
-    let sql=format!("SELECT model,count(DISTINCT request_id),count(*),coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),{money}{USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate} GROUP BY model ORDER BY coalesce(sum(input_tokens),0)+coalesce(sum(output_tokens),0) DESC,count(*) DESC,model");
+    let sql=format!("SELECT model,count(DISTINCT NULLIF(request_id,0))+count(CASE WHEN request_id=0 THEN 1 END),count(*),coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),{money}{USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate} GROUP BY model ORDER BY coalesce(sum(input_tokens),0)+coalesce(sum(output_tokens),0) DESC,count(*) DESC,model");
     let mut statement=conn.prepare(&sql)?;
     let models=statement.query_map(rusqlite::params_from_iter(args.iter()),|r|{
         let input_tokens:i64=r.get(3)?;let output_tokens:i64=r.get(4)?;
@@ -878,7 +891,7 @@ fn usage_analytics_at(conn:&Connection,q:&UsageQuery,catalog:Option<&serde_json:
         }
         case.push_str(&format!(" ELSE {} END",call_leaders.len()));
         bindings.push((start*1000).into());bindings.push((bucket_seconds*1000).into());bindings.extend(args.iter().cloned());
-        let sql=format!("SELECT {case} AS series,(created_ms-?)/? AS bucket,count(DISTINCT request_id),count(*),coalesce(sum(input_tokens),0)+coalesce(sum(output_tokens),0),{money}{USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate} GROUP BY series,bucket ORDER BY series,bucket");
+        let sql=format!("SELECT {case} AS series,(created_ms-?)/? AS bucket,count(DISTINCT NULLIF(request_id,0))+count(CASE WHEN request_id=0 THEN 1 END),count(*),coalesce(sum(input_tokens),0)+coalesce(sum(output_tokens),0),{money}{USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate} GROUP BY series,bucket ORDER BY series,bucket");
         let mut statement=conn.prepare(&sql)?;
         let grouped=statement.query_map(rusqlite::params_from_iter(bindings),|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,UsageModelBucket{start_at:0,request_count:r.get(2)?,ledger_count:r.get(3)?,total_tokens:r.get(4)?,known_debit_micro:r.get(5)?,amounts_by_currency:usage_row_amounts(r,6,r.get(3)?,currency)?})))?;
         for row in grouped {
@@ -1288,6 +1301,23 @@ mod usage_time_tests {
         c
     }
     #[test]
+    fn independent_diagnostics_count_each_attempt_while_normal_retries_count_once() {
+        let c=fixture();
+        for (attempt,time) in [("d1",11000),("d2",12000)] {
+            c.execute("INSERT INTO billing_ledger(attempt_id,user_id,key_id,request_id,channel_id,model,input_bound,output_bound,reserved_micro,created_ms,status) VALUES(?1,1,0,0,1,'synthetic',0,0,0,?2,'ok')",params![attempt,time]).unwrap();
+        }
+        let q=UsageQuery{user_id:Some(1),channel_id:Some(1),start_at:Some(10),end_at:Some(20),..Default::default()};
+        let summary=usage_summary(&c,&q).unwrap();
+        // Two attempts at request 2, request 5, and two separate diagnostics.
+        assert_eq!((summary.request_count,summary.ledger_count),(4,5));
+        let analytics=usage_analytics_at(&c,&q,None,&summary,20).unwrap();
+        assert_eq!(analytics.average_rpm,24.0);
+        assert_eq!(analytics.models[0].request_count,4);
+        assert_eq!(analytics.model_series[0].request_count,4);
+        assert_eq!(analytics.buckets[0].request_count,4);
+        assert_eq!(analytics.model_series[0].buckets[0].request_count,4);
+    }
+    #[test]
     fn time_range_summary_matches_all_rows_not_cursor_and_respects_every_filter() {
         let c=fixture();
         let catalog=serde_json::json!({"users":[{"id":1,"state":"active"}],"keys":[{"id":1,"state":"active"},{"id":3,"state":"active"}],"channels":[{"id":1,"state":"active"}]});
@@ -1326,7 +1356,7 @@ mod usage_time_tests {
                 let q=UsageQuery{user_id:owner,start_at:start,..Default::default()};
                 let (predicate,args)=usage_predicates(&q,"all",None,false).unwrap();
                 let table=usage_analytics_table(&q);
-                let sql=format!("SELECT model,count(DISTINCT request_id),count(*),sum(input_tokens),sum(output_tokens),sum(billing_unit='token' AND input_tokens IS NULL){USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate} GROUP BY model");
+                let sql=format!("SELECT model,count(DISTINCT NULLIF(request_id,0))+count(CASE WHEN request_id=0 THEN 1 END),count(*),sum(input_tokens),sum(output_tokens),sum(billing_unit='token' AND input_tokens IS NULL){USAGE_AMOUNT_COLUMNS} FROM {table} WHERE 1=1{predicate} GROUP BY model");
                 let plan=c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap().query_map(rusqlite::params_from_iter(args),|r|r.get::<_,String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
                 let expected=if owner.is_some(){"billing_ledger_owner_time_summary"}else{"billing_ledger_time_summary"};
                 assert!(plan.contains(&format!("COVERING INDEX {expected}")),"{plan}");

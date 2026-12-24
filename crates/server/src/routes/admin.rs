@@ -76,6 +76,7 @@ fn router_inner() -> Router<SharedState> {
         .route("/auth/password", put(auth_change_password).layer(axum::middleware::map_response(super::accounts::json_errors)))
         .route("/channels", get(channels_list).post(channels_create))
         .route("/channels/{id}", put(channels_update).delete(channels_delete))
+        .route("/channels/{id}/secret", axum::routing::delete(channels_clear_secret))
         .route("/channels/{id}/protocols", put(channels_set_protocols))
         .route("/channels/{id}/enabled", put(channels_set_enabled))
         .route("/channels/{id}/probe", post(channels_probe))
@@ -734,6 +735,32 @@ async fn channels_update(
     let l = channels::get(&conn, id)?
         .ok_or_else(|| ApiError::not_found(format!("渠道 {id} 不存在")))?;
     Ok(Json(channel_json(&conn, &l)))
+}
+
+// The panel may clear only an unmanaged source's secret, never its pending form data.
+async fn channels_clear_secret(
+    _auth: PanelAuth,
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = state.conn();
+    let cid = tokengo_shared::ChannelId(id);
+    let tx = conn.unchecked_transaction().map_err(crate::db::DbError::from)?;
+    if channels::get(&tx, cid)?.is_none() {
+        return Err(ApiError::not_found("连接不存在"));
+    }
+    let managed: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM source_credentials WHERE source_id=?1)",
+        [id], |r| r.get(0),
+    ).map_err(crate::db::DbError::from)?;
+    if managed {
+        return Err(ApiError::new(StatusCode::CONFLICT, "provider_pool_managed",
+            "此来源已由渠道 Key 池管理，请在 Key 管理中修改密钥"));
+    }
+    channels::clear_secret(&tx, cid)?;
+    crate::db::identity::audit(&tx, None, "channel.clear_secret", "channel", id, serde_json::json!({}))?;
+    tx.commit().map_err(crate::db::DbError::from)?;
+    Ok(Json(serde_json::json!({"ok":true})))
 }
 
 async fn channels_delete(

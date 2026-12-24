@@ -46,9 +46,15 @@ async fn objects(_auth: AdminAuth, State(state): State<SharedState>) -> Result<J
     Ok(Json(db::billing_management::objects(&state.conn())?))
 }
 #[derive(Deserialize,Default)]
-struct PriceListQuery {#[serde(default)] include_deleted:bool}
+struct PriceListQuery {#[serde(default)] include_deleted:bool, before_id:Option<i64>}
+fn price_page(state:&SharedState,kind:&str,field:&str,q:PriceListQuery)->Result<Json<Value>,ApiError>{
+    let (rows,next)=billing::price_lifecycle_page(&state.conn(),kind,q.include_deleted,q.before_id).map_err(mutation_error)?;
+    let mut result=json!({"next_before_id":next});
+    result[field]=Value::Array(rows);
+    Ok(Json(result))
+}
 async fn prices(_auth:AdminAuth,State(state):State<SharedState>,Query(q):Query<PriceListQuery>)->Result<Json<Value>,ApiError> {
-    Ok(Json(json!({"prices":billing::price_lifecycle_rows(&state.conn(),"token",q.include_deleted).map_err(mutation_error)?})))
+    price_page(&state,"token","prices",q)
 }
 async fn pricing_options(_auth:AdminAuth,State(state):State<SharedState>)->Result<Json<Value>,ApiError> {
     Ok(Json(json!({"options":super::pricing_options::list(&state.conn())?})))
@@ -129,7 +135,7 @@ async fn update_token_price(auth:AdminAuth,State(state):State<SharedState>,Path(
 }
 
 async fn request_prices(_auth:AdminAuth,State(state):State<SharedState>,Query(q):Query<PriceListQuery>)->Result<Json<Value>,ApiError> {
-    Ok(Json(json!({"request_prices":billing::price_lifecycle_rows(&state.conn(),"request",q.include_deleted).map_err(mutation_error)?})))
+    price_page(&state,"request","request_prices",q)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,7 +176,7 @@ async fn update_request_price(auth:AdminAuth,State(state):State<SharedState>,Pat
 }
 
 async fn unit_prices(_auth:AdminAuth,State(state):State<SharedState>,Query(q):Query<PriceListQuery>)->Result<Json<Value>,ApiError> {
-    Ok(Json(json!({"unit_prices":billing::price_lifecycle_rows(&state.conn(),"unit",q.include_deleted).map_err(mutation_error)?})))
+    price_page(&state,"unit","unit_prices",q)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -219,6 +225,7 @@ struct BudgetQuery {
     #[serde(default="billing::cny_currency")] currency:String,
     scope: Option<String>,
     scope_id: Option<i64>,
+    after_scope_id: Option<i64>,
     state: Option<String>,
 }
 async fn budgets(
@@ -226,9 +233,8 @@ async fn budgets(
     State(state): State<SharedState>,
     Query(q): Query<BudgetQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(
-        json!({"budget_enforcement":false,"budgets":db::billing_management::budgets_currency(&state.conn(),q.scope.as_deref(),q.scope_id,q.state.as_deref(),&q.currency).map_err(mutation_error)?}),
-    ))
+    let (rows,next)=db::billing_management::budget_page(&state.conn(),q.scope.as_deref(),q.scope_id,q.state.as_deref(),&q.currency,q.after_scope_id).map_err(mutation_error)?;
+    Ok(Json(json!({"budget_enforcement":false,"budgets":rows,"next_after_scope_id":next})))
 }
 async fn update_budget(_auth:AdminAuth)->Result<Json<Value>,ApiError> {
     Err(ApiError::new(axum::http::StatusCode::GONE,"budget_enforcement_disabled","本地预算门限已取消，费用只记录，不再设置限额或冻结。"))

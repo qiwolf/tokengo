@@ -193,6 +193,10 @@ type PoolGroup = (Option<usize>, i64, String);
 #[derive(Default)]
 struct PoolControl {
     seen: std::collections::HashSet<(Option<usize>, i64, String)>,
+    // Keep the switch decision across busy-gate passes. A target switch must
+    // retire all of its keys, and a key-only switch cannot leave the group.
+    retired_targets: std::collections::HashSet<usize>,
+    next_key_group: Option<PoolGroup>,
 }
 fn pool_group(
     target: Option<&crate::db::user_virtual_routes::ResolvedTarget>,
@@ -310,6 +314,11 @@ fn advance_explicit_route(
     control: &mut PoolControl,
 ) -> Result<bool, ApiError> {
     let entry = &plan.entries[index];
+    let may_change_target = entry.target.as_ref().is_some_and(|target| match status {
+        429 => target.switch_on_429,
+        400 => target.switch_on_400,
+        _ => false,
+    });
     if let (Some(credential), Some(_auth)) = (&entry.credential, auth) {
         let current =
             crate::db::provider_pool::source_credential(&state.conn(), entry.channel.id.0)?;
@@ -339,22 +348,20 @@ fn advance_explicit_route(
                         ))
                 })
             }) {
-
+                if !may_change_target {
+                    control.next_key_group = Some(group);
+                }
                 return Ok(true);
             }
         }
     }
     if let Some(target) = &entry.target {
-        let allowed = match status {
-            429 => target.switch_on_429,
-            400 => target.switch_on_400,
-            _ => false,
-        };
-        if allowed {
+        if may_change_target {
             if plan.entries.iter().skip(index + 1)
                 .filter_map(|next| next.target.as_ref())
                 .any(|next| next.position != target.position)
             {
+                control.retired_targets.insert(target.position);
                 return Ok(true);
             }
         }
@@ -1487,6 +1494,17 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
             else {
                 continue;
             };
+            if target.as_ref().is_some_and(|t| pool_control.retired_targets.contains(&t.position)) {
+                continue;
+            }
+            if let Some(group) = &pool_control.next_key_group {
+                if credential.as_ref().is_none_or(|key| {
+                    group.0 != target.as_ref().map(|t| t.position)
+                        || group.1 != key.provider_id || group.2 != *name
+                }) {
+                    continue;
+                }
+            }
             // Vector chains may walk the remaining configured candidates
             // on transport, source-health and malformed-output faults. Complete
             // 400/429 responses still stop below when their switches are off.
@@ -2183,12 +2201,10 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                         continue 'channels;
                     }
                 }
-                // A later real source attempt supersedes an earlier representational mismatch.
-                if last_policy_error.as_ref().is_some_and(|error| {
-                    matches!(error.kind, "protocol_not_supported" | "oauth_unavailable" | "source_parameter_budget" | "billing_token_limit" | "source_token_limit")
-                }) {
-                    last_policy_error = None;
-                }
+                // The new attempt passed every preflight check. A skipped
+                // candidate's local rejection cannot describe this attempt.
+                last_policy_error = None;
+                pool_control.next_key_group = None;
                 tried_any = true;
                 // Once a later fallback was attempted, do not return to skipped local queues.
                 // A cloud-primary failure before discovering busy locals still keeps its wait.
@@ -2446,8 +2462,8 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                                 channel.unwrap_envelope,
                                 req.endpoint == EndpointKind::Chat,
                                 upstream_protocol.zip(req.endpoint.protocol()),
-                                (req.endpoint == EndpointKind::Embeddings && plan.virtual_route.is_some())
-                                    .then_some((tokengo_shared::ModelKind::Embeddings, &req.body)),
+                                (req.endpoint == EndpointKind::Embeddings)
+                                    .then_some((&req.body, plan.virtual_route.is_some())),
                                 upstream_protocol.is_some_and(|native|native==crate::protocol::Protocol::Messages
                                     && req.endpoint.protocol()==Some(native) && crate::parameter_budgets::cap_value(&body,"max_tokens").and_then(Value::as_i64)==Some(0)
                                     && crate::parameter_budgets::allows_zero(&parameter_context(channel,&sent_model,native,protocols,false))),
@@ -3136,8 +3152,11 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
                             break;
                         }
                         if let Some(ms) = after {
-                            // Bound retry waits to this request.
-                            let ms = ms.min(LONG_RETRY_AFTER_MS);
+                            // Do not retry earlier than the provider permits. This
+                            // decision is local to the current request.
+                            if ms > LONG_RETRY_AFTER_MS {
+                                break;
+                            }
                             retry_after_override = Some(ms);
                         }
                         continue;
@@ -3238,7 +3257,11 @@ pub async fn forward(state: SharedState, mut req: ForwardRequest) -> Result<Resp
         }
     }
 
-    if let Some(error) = last_policy_error {
+    // Later protocol-ineligible entries were never dispatched. Keep a
+    // complete upstream error, including its status, body and Retry-After.
+    if let Some(error) = last_policy_error.filter(|error| {
+        error.kind != "invalid_request_error" || (last_http.is_none() && last_capacity_http.is_none())
+    }) {
         guard.reject(&error);
         return Err(error);
     }
@@ -3542,6 +3565,46 @@ fn rerank_usage(v: &Value) -> Usage {
     usage
 }
 
+/// Direct providers can omit a singleton embedding index and choose a
+/// default rerank cutoff. Validate the input/result correspondence without
+/// imposing the virtual-route request dialect on provider extensions.
+fn validate_direct_vector_rows(kind: EndpointKind, body: &Value, output: &Value) -> Result<(), String> {
+    let (field, count, expected) = match kind {
+        EndpointKind::Embeddings => {
+            let n = match &body["input"] {
+                Value::String(_) => 1,
+                Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_u64) => 1,
+                Value::Array(items) => items.len(),
+                _ => return Ok(()), // Unknown provider-specific input shape.
+            };
+            ("data", n, Some(n))
+        }
+        EndpointKind::Rerank => {
+            let Some(documents) = body["documents"].as_array() else { return Ok(()); };
+            let n = documents.len();
+            let expected = body["top_n"].as_u64().and_then(|k| usize::try_from(k).ok()).map(|k| k.min(n));
+            ("results", n, expected)
+        }
+        _ => return Ok(()),
+    };
+    let rows = output[field].as_array().ok_or("Missing vector result array")?;
+    if rows.is_empty() || expected.is_some_and(|n| rows.len() != n) {
+        return Err(format!("Invalid {field} count for this request"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        if kind == EndpointKind::Embeddings && count == 1 && row.get("index").is_none() {
+            continue;
+        }
+        let index = row["index"].as_u64().and_then(|i| usize::try_from(i).ok())
+            .filter(|i| *i < count).ok_or("Vector result index outside request")?;
+        if !seen.insert(index) {
+            return Err("Duplicate vector result index".into());
+        }
+    }
+    Ok(())
+}
+
 /// 非流式：整段读下来再回给客户端（顺带把 token 账记上）。
 ///
 /// `unwrap_envelope`：这条渠道勾了「响应解包」时，先把外面那层壳剥掉再回客户端与记账
@@ -3566,7 +3629,7 @@ async fn buffer_passthrough(
     unwrap_envelope: bool,
     _check_empty: bool,
     protocols: Option<(crate::protocol::Protocol,crate::protocol::Protocol)>,
-    vector: Option<(tokengo_shared::ModelKind, &Value)>,
+    vector: Option<(&Value, bool)>,
     cache_warmup: bool,
     minimax: Option<&crate::protocol::minimax_codec::Policy>,
 ) -> (Response, i64, i64, Option<String>, Usage) {
@@ -3591,8 +3654,13 @@ async fn buffer_passthrough(
             let mut validated = v.clone();
             // A configured raw envelope remains byte-for-byte compatible, but its payload must be valid.
             tokengo_shared::unwrap_envelope(&mut validated);
-            if let Some((kind, body)) = vector {
-                if let Err(note) = crate::vector_compat::validate_runtime_output(kind, body, &validated) {
+            if let Some((body, virtual_route)) = vector {
+                let check = if virtual_route {
+                    crate::vector_compat::validate_runtime_output(tokengo_shared::ModelKind::Embeddings, body, &validated)
+                } else {
+                    validate_direct_vector_rows(EndpointKind::Embeddings, body, &validated)
+                };
+                if let Err(note) = check {
                     let mut invalid = invalid_buffer(note); invalid.4 = usage; return invalid;
                 }
             }
@@ -3758,10 +3826,13 @@ async fn buffer_rerank_passthrough(
     if let Err(note) = crate::upstream::normalize_rerank_response(&mut parsed) {
         let mut invalid = invalid_buffer(note); invalid.4 = usage; return invalid;
     }
-    if validate_shape {
-        if let Err(note) = crate::vector_compat::validate_runtime_output(tokengo_shared::ModelKind::Rerank, req_body, &parsed) {
-            let mut invalid = invalid_buffer(note); invalid.4 = usage; return invalid;
-        }
+    let check = if validate_shape {
+        crate::vector_compat::validate_runtime_output(tokengo_shared::ModelKind::Rerank, req_body, &parsed)
+    } else {
+        validate_direct_vector_rows(EndpointKind::Rerank, req_body, &parsed)
+    };
+    if let Err(note) = check {
+        let mut invalid = invalid_buffer(note); invalid.4 = usage; return invalid;
     }
     usage = reported_usage;
     // Rerank has no generated tokens when an input-only meter is reported.
@@ -3986,7 +4057,7 @@ fn stream_passthrough(
                 }
             }
             Ok(Ok(None)) => {
-                let _ = st.observer.finish_frames();
+                let observed_end = st.observer.finish_frames();
                 if let Some(g) = st.guard.as_mut() {
                     g.usage = Usage {
                         input: st.observer.input,
@@ -3995,7 +4066,11 @@ fn stream_passthrough(
                 }
                 let tail = match st.transcoder.as_mut() {
                     Some(t) => t.finish().map_err(conversion_fault),
-                    None => Ok(vec![]),
+                    // A native stream has already committed bytes and cannot
+                    // be retried. Do not signal clean EOF on a truncated reply.
+                    None => observed_end.map(|_| vec![]).map_err(|note| {
+                        format!("上游流式缺少结束标记或协议失败：{note}")
+                    }),
                 };
                 match tail {
                     Ok(tail) if !tail.is_empty() => {

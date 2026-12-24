@@ -1,6 +1,7 @@
 //! Fsynced settlement intents, replayed before startup unknown-usage recovery.
-//! Lock order is AppState DB mutex -> outbox file lock; no worker holds the file
-//! lock while trying to acquire that mutex. SQLite settlement is itself idempotent.
+//! Live settlement, retries and shutdown acquire the outbox lock first. Borrow
+//! the shared connection only for SQL, never for file I/O. Startup replay on
+//! an already borrowed connection must not wait for a live outbox owner.
 use crate::{
     db::{self, DbError, Result},
     AppState, SharedState,
@@ -71,7 +72,11 @@ fn prepare(dir: &Path) -> Result<()> {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        io(builder.create(dir))?;
+        match builder.create(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return io(Err(e)),
+        }
         if let Some(parent) = dir.parent() {
             sync_dir(parent)?;
         }
@@ -81,7 +86,7 @@ fn prepare(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn lock(dir: &Path) -> Result<File> {
+fn lock(dir: &Path, wait: bool) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
     #[cfg(unix)]
@@ -90,7 +95,11 @@ fn lock(dir: &Path) -> Result<File> {
         options.mode(0o600);
     }
     let file = io(options.open(dir.join(".lock")))?;
-    io(file.lock())?;
+    if wait {
+        io(file.lock())?;
+    } else {
+        file.try_lock().map_err(|e| DbError::Other(format!("billing replay lock: {e}")))?;
+    }
     Ok(file)
 }
 fn database_id(conn: &Connection) -> Result<String> {
@@ -217,21 +226,28 @@ fn quarantine(dir: &Path, path: &Path) -> Result<()> {
     sync_dir(&dead)?;
     sync_dir(dir)
 }
-fn deliver(conn: &Connection, dir: &Path, path: &Path, intent: &mut Settlement) -> Result<()> {
-    conn.pragma_update(None, "synchronous", "FULL")?;
+fn deliver<C: std::ops::Deref<Target = Connection>>(
+    connect: impl FnOnce() -> C, dir: &Path, path: &Path, intent: &mut Settlement,
+) -> Result<()> {
     intent.attempts = intent.attempts.saturating_add(1);
     intent.last_attempt_ms = Some(db::now_ms());
     atomic_write(dir, path, intent)?;
-    let settled = match intent.kind {
-        SettlementKind::Token => {
-            db::billing::settle(conn, intent.id, intent.input, intent.output, &intent.status)
+    let settled = {
+        let guard = connect();
+        let conn = &*guard;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        validate(conn, path, intent, &database_id(conn)?)?;
+        match intent.kind {
+            SettlementKind::Token => {
+                db::billing::settle(conn, intent.id, intent.input, intent.output, &intent.status)
+            }
+            SettlementKind::Units => db::billing::settle_units(conn,intent.id,intent.input,&intent.status),
+            SettlementKind::Images => db::billing::settle_image(conn,intent.id,intent.input,intent.output,&intent.status),
+            SettlementKind::Request => {
+                db::billing::settle_request(conn, intent.id, intent.request_units, &intent.status)
+            }
+            SettlementKind::DiagnosticToken|SettlementKind::DiagnosticRequest=>db::billing::settle_diagnostic(conn,intent.id,intent.input,intent.output,intent.request_units,&intent.status),
         }
-        SettlementKind::Units => db::billing::settle_units(conn,intent.id,intent.input,&intent.status),
-        SettlementKind::Images => db::billing::settle_image(conn,intent.id,intent.input,intent.output,&intent.status),
-        SettlementKind::Request => {
-            db::billing::settle_request(conn, intent.id, intent.request_units, &intent.status)
-        }
-        SettlementKind::DiagnosticToken|SettlementKind::DiagnosticRequest=>db::billing::settle_diagnostic(conn,intent.id,intent.input,intent.output,intent.request_units,&intent.status),
     };
     match settled {
         Ok(()) => remove(dir, path),
@@ -303,6 +319,11 @@ fn settle_intent(
     kind: SettlementKind,
     outcome: &str,
 ) -> Result<()> {
+    let dir = outbox(&state.cfg.db_path)?;
+    prepare(&dir)?;
+    let _lock = lock(&dir, true)?;
+    let path = dir.join(format!("{id}.json"));
+    let existing = if path.exists() { Some(load(&path)?) } else { None };
     let conn = state.conn();
     let row: Option<(String, String)> = conn
         .query_row(
@@ -317,11 +338,7 @@ fn settle_intent(
     if status != "reserved" {
         return Ok(());
     }
-    let dir = outbox(&state.cfg.db_path)?;
-    prepare(&dir)?;
-    let _lock = lock(&dir)?;
     let database_id = database_id(&conn)?;
-    let path = dir.join(format!("{id}.json"));
     let mut intent = Settlement {
         version: VERSION,
         kind,
@@ -336,8 +353,7 @@ fn settle_intent(
         last_attempt_ms: None,
     };
     validate(&conn, &path, &intent, &intent.database_id)?;
-    if path.exists() {
-        let existing = load(&path)?;
+    if let Some(existing) = existing {
         validate(&conn, &path, &existing, &intent.database_id)?;
         let mut expected = existing.clone();
         expected.attempts = 0;
@@ -348,24 +364,40 @@ fn settle_intent(
             ));
         }
         intent = existing;
-    } else {
-        atomic_write(&dir, &path, &intent)?;
     }
-    deliver(&conn, &dir, &path, &mut intent)
+    drop(conn);
+    // The first durable write already includes attempt #1. No need to sync a
+    // second, otherwise identical copy just to increment the retry counter.
+    deliver(|| state.conn(), &dir, &path, &mut intent)
 }
 /// Replay all good intents, but fail on any failed/invalid intent or unresolved
 /// dead letter. Startup must not fall through to unknown-usage recovery on error.
 pub fn replay(conn: &Connection, db_path: &Path) -> Result<usize> {
-    conn.pragma_update(None, "synchronous", "FULL")?;
+    replay_with(|| conn, db_path, false)
+}
+
+/// For background retries and graceful shutdown, never borrow the database
+/// while waiting for another writer to finish syncing the outbox.
+pub fn replay_live(state: &AppState) -> Result<usize> {
+    replay_with(|| state.conn(), &state.cfg.db_path, true)
+}
+
+fn replay_with<C: std::ops::Deref<Target = Connection>>(
+    connect: impl Fn() -> C, db_path: &Path, live: bool,
+) -> Result<usize> {
     let dir = outbox(db_path)?;
     // Initialize the binding while startup DB writes are healthy. Normal sends
     // can then fsync an intent even if later SQLite writes are unavailable.
-    let database_id = database_id(conn)?;
+    let database_id = {
+        let conn = connect();
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        database_id(&conn)?
+    };
     if !dir.exists() {
         return Ok(0);
     }
     prepare(&dir)?;
-    let _lock = lock(&dir)?;
+    let _lock = lock(&dir, live)?;
     let mut paths = Vec::new();
     for entry in io(fs::read_dir(&dir))? {
         let path = io(entry)?.path();
@@ -383,12 +415,12 @@ pub fn replay(conn: &Connection, db_path: &Path) -> Result<usize> {
             ))
         } else {
             load(&path).and_then(|intent| {
-                validate(conn, &path, &intent, &database_id)?;
+                validate(&connect(), &path, &intent, &database_id)?;
                 Ok(intent)
             })
         };
         match checked {
-            Ok(mut intent) => match deliver(conn, &dir, &path, &mut intent) {
+            Ok(mut intent) => match deliver(&connect, &dir, &path, &mut intent) {
                 Ok(()) => completed += 1,
                 Err(_) => failed = true,
             },
@@ -424,8 +456,7 @@ pub fn spawn_retry(state: Weak<AppState>) -> tokio::task::JoinHandle<()> {
                 let Some(state) = weak.upgrade() else {
                     return None;
                 };
-                let conn = state.conn();
-                Some(replay(&conn, &state.cfg.db_path))
+                Some(replay_live(&state))
             })
             .await;
             match result {

@@ -103,7 +103,11 @@ pub fn require_active_object(c: &Connection, scope: &str, id: i64) -> Result<()>
 }
 pub fn budgets(c:&Connection,scope:Option<&str>,id:Option<i64>,state:Option<&str>)->Result<Vec<Value>> {budgets_currency(c,scope,id,state,"CNY")}
 pub fn budgets_currency(c:&Connection,scope:Option<&str>,id:Option<i64>,state:Option<&str>,currency:&str)->Result<Vec<Value>> {
+    Ok(budget_page(c,scope,id,state,currency,None)?.0)
+}
+pub fn budget_page(c:&Connection,scope:Option<&str>,id:Option<i64>,state:Option<&str>,currency:&str,after:Option<i64>)->Result<(Vec<Value>,Option<i64>)> {
     billing::valid_currency(currency)?;
+    if after.is_some() && scope.is_none() {return Err(bad("after_scope_id requires scope"));}
     let state=validated_state(state,"active")?;
     let catalog=current_objects(c)?;
     // Filter before applying the list limit: historical rows cannot hide active records.
@@ -112,11 +116,13 @@ pub fn budgets_currency(c:&Connection,scope:Option<&str>,id:Option<i64>,state:Op
     let mut args=vec![rusqlite::types::Value::Text(currency.into())];
     if let Some(scope)=scope {sql.push_str(" AND scope=?");args.push(scope.to_string().into());}
     if let Some(id)=id {sql.push_str(" AND scope_id=?");args.push(id.into());}
+    if let Some(after)=after {sql.push_str(" AND scope_id>?");args.push(after.into());}
     sql.push_str(" ORDER BY scope,scope_id");
     let mut statement=c.prepare(&sql)?;
-    let rows=statement.query_map(rusqlite::params_from_iter(args),billing::budget_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows=statement.query_map(rusqlite::params_from_iter(args),billing::budget_row)?;
     let mut result=Vec::new();
     for budget in rows {
+        let budget=budget?;
         let scope=budget.scope.as_str();
         let id=budget.scope_id;
         let obj=find(&catalog,if scope=="user"{"users"}else{"keys"},id);
@@ -129,10 +135,13 @@ pub fn budgets_currency(c:&Connection,scope:Option<&str>,id:Option<i64>,state:Op
             row["status_label"]=obj.map(|v|v["status_label"].clone()).unwrap_or(json!("已删除"));
             row["user_name"]=obj.map(|v|v["user_name"].clone()).unwrap_or(Value::Null);
             result.push(row);
-            if result.len()>=1000 {break;}
+            if result.len()>1000 {break;}
         }
     }
-    Ok(result)
+    let more=result.len()>1000 && scope.is_some();
+    result.truncate(1000);
+    let next=if more {result.last().and_then(|row|row["scope_id"].as_i64())} else {None};
+    Ok((result,next))
 }
 pub fn enrich_entries(c:&Connection,entries:Vec<billing::Ledger>)->Result<Vec<Value>> {
     let catalog=objects(c)?;
@@ -303,6 +312,13 @@ mod tests {
         assert_eq!(rows.len(),2);
         assert!(rows.iter().any(|r|r["scope"]=="user"&&r["limit_micro"]==42));
         assert_eq!(budgets(&c,None,None,Some("historical")).unwrap().len(),1000);
+        let (keys,next)=budget_page(&c,Some("key"),None,Some("historical"),"CNY",None).unwrap();
+        assert_eq!((keys.len(),next),(1000,Some(10999)));
+        let (tail,next)=budget_page(&c,Some("key"),None,Some("historical"),"CNY",next).unwrap();
+        assert_eq!((tail.len(),next),(11,None));
+        assert_eq!(tail[0]["scope_id"],11000);
+        let (users,_)=budget_page(&c,Some("user"),None,Some("all"),"CNY",None).unwrap();
+        assert!(users.iter().any(|r|r["scope_id"]==user));
         assert_eq!(budgets(&c,Some("key"),Some(key),Some("all")).unwrap().len(),1);
     }
     #[test]

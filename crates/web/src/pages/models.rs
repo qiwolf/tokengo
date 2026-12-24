@@ -272,11 +272,10 @@ fn kind_source_label(source: &str) -> &'static str {
     }
 }
 
-// Polling must not replace the card DOM while its editor/detail dialog or
-// parameter popover is open.
-// Check again after the request to cover opening a dialog during an in-flight poll.
+// Native detail dialogs must keep their DOM during every reload. Only background
+// polling pauses for a pinned parameter panel, so explicit refreshes still work.
 fn model_details_open() -> bool {
-    web_sys::window().and_then(|w|w.document()).and_then(|d|d.query_selector(".compact-model-dialog[open], .model-parameter-inline .model-parameter-panel:not([hidden])").ok().flatten()).is_some()
+    web_sys::window().and_then(|w|w.document()).and_then(|d|d.query_selector(".compact-model-dialog[open]").ok().flatten()).is_some()
 }
 
 /// Independent access control: compatibility hiding does not revoke direct-call rights.
@@ -337,6 +336,10 @@ pub fn Models(ctx:Ctx)->impl IntoView {
     let route_policy_busy=RwSignal::new(false);
     let policy=RwSignal::new(crate::model::AutoPolicy::default());
     let policy_busy=RwSignal::new(false);
+    let policy_ready=RwSignal::new(false);
+    let policy_error=RwSignal::new(String::new());
+    let toggling=RwSignal::new(false);
+    let refresh_generation=RwSignal::new(0u64);
     let policy_message=RwSignal::new(String::new());
     let order=RwSignal::new(Vec::<String>::new());
     let ordering=RwSignal::new(false);
@@ -347,38 +350,50 @@ pub fn Models(ctx:Ctx)->impl IntoView {
     let provider_filter=RwSignal::new(String::new());
     let visibility=RwSignal::new("enabled".to_string());let search=RwSignal::new(String::new());let tab=RwSignal::new("chat".to_string());
     let sort_score=RwSignal::new(false);let updated=RwSignal::new(0i64);
-    let reload=move || {
-        if busy.get_untracked() || model_details_open() || auto_policy_open.get_untracked() || route_policy_open.get_untracked() {return;}
+    let refresh=move |manual:bool| {
+        if (!manual && busy.get_untracked()) || model_details_open() || auto_policy_open.get_untracked() || route_policy_open.get_untracked() {return;}
+        refresh_generation.update(|n| *n += 1);
+        let generation=refresh_generation.get_untracked();
+        let current=move || refresh_generation.get_untracked()==generation;
         busy.set(true);
+        policy_ready.set(false);
+        policy_error.set(String::new());
         tasks.spawn(async move {
             crate::page_tasks::parallel([
                 Box::pin(async move {
                     match api::model_routes().await {
-                        Ok(r)=>{if !model_details_open(){routes.set(r.models);auto.set(r.auto);updated.set(r.now_ms);err.set(None);}},
-                        Err(e)=>{ctx.note_err(&e);err.set(Some(e.message));}
+                        Ok(r)=>{if current() && !model_details_open(){routes.set(r.models);auto.set(r.auto);updated.set(r.now_ms);err.set(None);}},
+                        Err(e)=>{if current(){ctx.note_err(&e);err.set(Some(e.message));}}
                     }
                 }) as crate::page_tasks::ReadTask,
                 Box::pin(async move {
-                    match api::channels().await {Ok(c)=>{if !model_details_open(){chans.set(c);}},Err(e)=>ctx.note_err(&e)}
+                    match api::channels().await {Ok(c)=>{if current() && !model_details_open(){chans.set(c);}},Err(e)=>ctx.note_err(&e)}
                 }),
                 Box::pin(async move {
                     match api::auto_policy().await {
-                        Ok(p)=>{if !auto_policy_open.get_untracked() && !policy_busy.get_untracked(){policy.set(p.policy);order.set(p.order);}},
-                        Err(e)=>ctx.note_err(&e),
+                        Ok(p)=>{if current() && !policy_busy.get_untracked(){policy.set(p.policy);order.set(p.order);policy_ready.set(true);}},
+                        Err(e)=>if current(){ctx.note_err(&e);policy_error.set(format!("读取自动选择策略失败，请关闭后刷新列表。{}",e.message));},
                     }
                 }),
             ]).await;
-            busy.set(false);
+            if current(){busy.set(false);}
         });
     };
+    let reload=move ||refresh(true);
     reload();
-    let timer=crate::every(5000,move ||{if crate::page_tasks::foreground() && !ordering.get_untracked(){reload();}});
+    let timer=crate::every(5000,move ||{
+        if crate::page_tasks::foreground() && !ordering.get_untracked() && !toggling.get_untracked() {
+            let pinned=web_sys::window().and_then(|w|w.document())
+                .and_then(|d|d.query_selector(".model-parameter-inline .model-parameter-panel:not([hidden])").ok().flatten()).is_some();
+            if !pinned {refresh(false);}
+        }
+    });
     on_cleanup(move ||crate::stop_timer(timer));
     let save_policy=move |p:crate::model::AutoPolicy|{
-        if policy_busy.get_untracked(){return;} policy_busy.set(true);policy_message.set(String::new());
+        if policy_busy.get_untracked() || !policy_ready.get_untracked(){return;} policy_busy.set(true);policy_message.set(String::new());
         tasks.spawn(async move {
             match api::save_auto_policy(&p).await {
-                Ok(())=>{match api::auto_policy().await {Ok(saved)=>{policy.set(saved.policy);order.set(saved.order);policy_message.set("自动选择策略已保存，并重新读取确认。".into());},Err(e)=>{ctx.note_err(&e);policy_message.set(format!("已提交，重新读取确认失败：{}",e.message));}}
+                Ok(())=>{match api::auto_policy().await {Ok(saved)=>{policy.set(saved.policy);order.set(saved.order);policy_message.set("自动选择策略已保存，并重新读取确认。".into());},Err(e)=>{ctx.note_err(&e);policy_ready.set(false);policy_error.set(format!("已提交，重新读取确认失败，请关闭后刷新列表。{}",e.message));}}
                     if let Ok(r)=api::model_routes().await{routes.set(r.models);auto.set(r.auto);updated.set(r.now_ms);}},
                 Err(e)=>{ctx.note_err(&e);policy_message.set(e.message);}
             }
@@ -386,16 +401,30 @@ pub fn Models(ctx:Ctx)->impl IntoView {
         });
     };
     let move_model=move |name:String,up:bool|{tasks.spawn(async move {match api::move_model(&name,up).await {Ok(())=>reload(),Err(e)=>ctx.say(e.message)}});};
-    let toggle_model=move |name:String,enabled:bool|{tasks.spawn(async move {match api::set_model_enabled(&name,enabled).await{Ok(())=>{ctx.say(if enabled{"模型已启用"}else{"模型已停用"});reload();},Err(e)=>ctx.say(e.message)}});};
+    let toggle_model=move |name:String,enabled:bool|{
+        if toggling.get_untracked(){return;}
+        toggling.set(true);
+        tasks.spawn(async move {
+            match api::set_model_enabled(&name,enabled).await {
+                Ok(())=>{
+                    routes.update(|rows|if let Some(row)=rows.iter_mut().find(|r|r.name==name){row.enabled=enabled;});
+                    ctx.say(if enabled{"模型已启用"}else{"模型已停用"});
+                    reload();
+                },
+                Err(e)=>ctx.say(e.message)
+            }
+            toggling.set(false);
+        });
+    };
     let channel_name=move |id:i64|chans.get().iter().find(|c|c.id==id).map(|c|c.name.clone()).unwrap_or_else(||format!("渠道 #{id}"));
     view!{
         <div class="page model-observatory">
             <PageHead title="模型与路由" desc="汇总服务商中已启用且可路由的对外模型；推理档位作为参数，不另建模型名。"><button class="ghost" disabled=move ||busy.get() on:click=move |_|reload()>"刷新"</button></PageHead>
             {move ||err.get().map(|e|view!{<div class="banner bad">{e}</div>})}
             <div class="toolbar"><super::model_specifications::ModelSpecifications ctx=ctx/><button type="button" class="ghost" aria-haspopup="dialog" on:click=move |_|auto_policy_open.set(true)>"自动选择与路由策略"</button><button type="button" class="ghost" aria-haspopup="dialog" on:click=move |_|route_policy_open.set(true)>"模型路由与回退约束"</button></div><super::ModuleDialog open=auto_policy_open busy=policy_busy title="自动选择与路由策略".to_string()><section class="route-spotlight">
-                <div class="auto-header"><div class="route-spotlight-head"><h2>"自动选择模型"</h2><code>"auto"</code></div><div class="auto-header-actions">                    <label class="pick"><input type="checkbox" disabled=move||policy_busy.get() prop:checked=move ||policy.get().explore on:change=move |e|{let mut p=policy.get_untracked();p.explore=event_target_checked(&e);save_policy(p);}/>"允许 5% 请求探索其他候选"</label>
-                    <button on:click=move |_|{ordering.update(|v|*v=!*v);auto_policy_open.set(false);}>{move ||if ordering.get(){"结束排序"}else{"调整模型顺序"}}</button></div></div>
-                <p class="muted small">"客户端将模型名填写为 auto 时，网关会在下面的已接入模型中按所选策略选择，并在失败时尝试其他候选。这里配置的是跨模型自动选择；单个模型的上游 Key 顺序请使用“模型路由与回退约束”。显示的候选来自服务端实时状态，会随配置与可用性变化。"</p><div class="policy-controls">{[("sequence","顺序优先"),("balanced","轮流调用"),("fastest","速度优先"),("stable","稳定优先"),("idle","空闲优先")].into_iter().map(|(key,label)|view!{<button type="button" disabled=move||policy_busy.get() aria-pressed=move||policy.get().strategy==key class:active=move ||policy.get().strategy==key on:click=move |_|{let mut p=policy.get_untracked();p.strategy=key.into();save_policy(p);}>{label}</button>}).collect_view()}
+                <div class="auto-header"><div class="route-spotlight-head"><h2>"自动选择模型"</h2><code>"auto"</code></div><div class="auto-header-actions">                    <label class="pick"><input type="checkbox" disabled=move||policy_busy.get()||!policy_ready.get() prop:checked=move ||policy.get().explore on:change=move |e|{let mut p=policy.get_untracked();p.explore=event_target_checked(&e);save_policy(p);}/>"允许 5% 请求探索其他候选"</label>
+                    <button disabled=move||policy_busy.get()||!policy_ready.get() on:click=move |_|{ordering.update(|v|*v=!*v);auto_policy_open.set(false);}>{move ||if ordering.get(){"结束排序"}else{"调整模型顺序"}}</button></div></div>
+                <p class="muted small">"客户端将模型名填写为 auto 时，网关会在下面的已接入模型中按所选策略选择，并在失败时尝试其他候选。这里配置的是跨模型自动选择；单个模型的上游 Key 顺序请使用“模型路由与回退约束”。显示的候选来自服务端实时状态，会随配置与可用性变化。"</p><div class="policy-controls">{[("sequence","顺序优先"),("balanced","轮流调用"),("fastest","速度优先"),("stable","稳定优先"),("idle","空闲优先")].into_iter().map(|(key,label)|view!{<button type="button" disabled=move||policy_busy.get()||!policy_ready.get() aria-pressed=move||policy.get().strategy==key class:active=move ||policy.get().strategy==key on:click=move |_|{let mut p=policy.get_untracked();p.strategy=key.into();save_policy(p);}>{label}</button>}).collect_view()}
 
                 </div>
                 {move ||{
@@ -407,7 +436,7 @@ pub fn Models(ctx:Ctx)->impl IntoView {
                         Some(view!{<div class="route-selection"><h3>{format!("{label} · {count} 个候选模型")}</h3><span class="muted small">{move || match policy.get().strategy.as_str(){"sequence"=>"从第一模型开始，失败才切换","balanced"=>"轮流分配，失败换下一模型","fastest"=>"优先响应更快的模型","idle"=>"优先当前在途请求更少的模型",_=>"优先近期更稳定的模型"}}</span><ol>{candidates.into_iter().map(|name|view!{<li><code>{name}</code></li>}).collect_view()}</ol></div>})
                     }).collect_view()}</div>}.into_any()
                 }}
-                <p role="status">{move||if policy_busy.get(){"正在保存自动选择策略…".into()}else{policy_message.get()}}</p>
+                <p role="status">{move||if policy_busy.get(){"正在保存自动选择策略…".into()}else if !policy_error.get().is_empty(){policy_error.get()}else if !policy_ready.get(){"正在读取自动选择策略…".into()}else{policy_message.get()}}</p>
             </section>
             </super::ModuleDialog><Show when=move ||ordering.get()><div class="toolbar"><p>"使用列表中的上移、下移调整顺序。"</p><button type="button" class="primary" on:click=move |_|ordering.set(false)>"完成排序"</button></div></Show><div class="score-toolbar"><span>"服务商已配置模型"</span><span class="muted small">{move ||format!("更新 {}",fmt::ts_short(updated.get()))}</span></div>
             <nav class="kind-tabs" aria-label="模型用途分类">{KIND_TABS.iter().enumerate().map(|(i,k)|{let key=k.key;let title=k.title;view!{<button class=move ||format!("kind-tab{}",if tab.get()==key{" on"}else{""}) title=title aria-label=move ||format!("{}，{}个模型",title,tab_counts(&build_rows(&routes.get().into_iter().filter(|r|model_visible_in(r,&visibility.get())&&model_matches(r,&provider_filter.get(),&search.get())).collect::<Vec<_>>()))[i]) aria-pressed=move ||(tab.get()==key).to_string() on:click=move |_|tab.set(key.into())>{model_kind_icon(i)}<span class="model-kind-title">{k.title}</span><span class="tab-n">{move ||tab_counts(&build_rows(&routes.get().into_iter().filter(|r|model_visible_in(r,&visibility.get())&&model_matches(r,&provider_filter.get(),&search.get())).collect::<Vec<_>>()))[i]}</span></button>}}).collect_view()}</nav>
@@ -422,7 +451,7 @@ pub fn Models(ctx:Ctx)->impl IntoView {
                 if list.is_empty(){return view!{<div class="model-empty">"当前分类暂无匹配模型"</div>}.into_any();}
                 list.into_iter().map(|r|{
                     let reorder_name=r.name.clone();let reorder_down=r.name.clone();
-                    let toggle_name=r.name.clone();let model_enabled=r.enabled;
+                    let toggle_name=r.name.clone();let model_enabled=r.enabled;let undeclared=r.declared_by.is_empty();
                     let visible_name=r.name.clone();let s=r.runtime.clone();
                     let dialog_id=format!("model-details-{}",js_sys::encode_uri_component(&r.name));
                     let trigger_dialog=dialog_id.clone();let visibility_dialog=dialog_id.clone();
@@ -436,7 +465,7 @@ pub fn Models(ctx:Ctx)->impl IntoView {
                     let catalog_label=purpose_label(&r).to_string();
                     let (context,context_title)=context_badge(&r);
 
-                    view!{<article class=if ordering.get(){"score-model score-model-ordering"}else{"score-model"}><header><div class="model-record-identity"><h2 title=r.name.clone()>{title.clone()}</h2><p class="muted small">"API 调用名："<code>{r.name.clone()}</code></p><div class="model-badges" title="完整能力信息可在详情中查看"><span class="tag">{catalog_label}</span><span class="tag" title="用途来源；仅说明已识别的用途，不代表图片或音频输入已经实测">{source}</span><span class="tag">{status}</span>{r.internal_only.then(||view!{<span class="tag">"仅内部调用"</span>})}<span class="tag" title=context_title>{context.clone()}</span>{r.can_see.then(||view!{<span class="tag vision" title="带图路由已启用；可能来自上游声明、人工设置或视觉实测，单凭此标记不能认定已实测">"可接图片"</span>})}{r.kind_conflict.then(||view!{<span class="tag warn">"类型冲突"</span>})}</div></div><div class="model-card-actions"><super::model_parameters::ModelParameters name=r.name.clone() parameters=r.model_parameters.clone() compact=true/><button class="model-toggle" disabled=r.declared_by.is_empty() role="switch" aria-checked=if model_enabled{"true"}else{"false"} on:click=move |_|toggle_model(toggle_name.clone(),!model_enabled)>{if model_enabled{"全局已启用"}else{"全局已停用"}}</button></div></header>
+                    view!{<article class=if ordering.get(){"score-model score-model-ordering"}else{"score-model"}><header><div class="model-record-identity"><h2 title=r.name.clone()>{title.clone()}</h2><p class="muted small">"API 调用名："<code>{r.name.clone()}</code></p><div class="model-badges" title="完整能力信息可在详情中查看"><span class="tag">{catalog_label}</span><span class="tag" title="用途来源；仅说明已识别的用途，不代表图片或音频输入已经实测">{source}</span><span class="tag">{status}</span>{r.internal_only.then(||view!{<span class="tag">"仅内部调用"</span>})}<span class="tag" title=context_title>{context.clone()}</span>{r.can_see.then(||view!{<span class="tag vision" title="带图路由已启用；可能来自上游声明、人工设置或视觉实测，单凭此标记不能认定已实测">"可接图片"</span>})}{r.kind_conflict.then(||view!{<span class="tag warn">"类型冲突"</span>})}</div></div><div class="model-card-actions"><super::model_parameters::ModelParameters name=r.name.clone() parameters=r.model_parameters.clone() compact=true/><button class="model-toggle" disabled=move||toggling.get()||undeclared role="switch" aria-checked=if model_enabled{"true"}else{"false"} on:click=move |_|toggle_model(toggle_name.clone(),!model_enabled)>{if model_enabled{"全局已启用"}else{"全局已停用"}}</button></div></header>
                         <div class="model-status-row"><div class="model-cooling"><div class="model-supplier-summary" title=supplier_summary.clone()>{supplier_summary.clone()}</div><span class="muted small">{format!("{} 个可用连接",r.channels.len())}</span></div><button type="button" class="ghost" aria-haspopup="dialog" aria-controls=dialog_id.clone() on:click=move |_|show_model_details(&trigger_dialog,ctx)>"详情与统计"</button></div>
                         {ordering.get().then(||view!{<div class="policy-controls"><button on:click=move |_|move_model(reorder_name.clone(),true)>"上移"</button><button on:click=move |_|move_model(reorder_down.clone(),false)>"下移"</button></div>})}
                         <dialog class="compact-model-dialog model-detail-drawer" id=dialog_id.clone() aria-label=detail_title><div class="compact-model-dialog-head"><h2>{title}</h2><form method="dialog"><button type="submit" class="ghost" autofocus>"关闭"</button></form></div><div class="model-detail-grid">
@@ -449,7 +478,7 @@ pub fn Models(ctx:Ctx)->impl IntoView {
                     </article>}
                 }).collect_view().into_any()
             }}</div>
-            <super::ModuleDialog open=route_policy_open busy=route_policy_busy title="模型路由与回退约束".to_string()><super::route_policy::RoutePolicy ctx=ctx open=route_policy_open saving=route_policy_busy/></super::ModuleDialog>
+            <super::ModuleDialog open=route_policy_open busy=route_policy_busy title="模型路由与回退约束".to_string()><Show when=move||route_policy_open.get()><super::route_policy::RoutePolicy ctx=ctx open=route_policy_open saving=route_policy_busy/></Show></super::ModuleDialog>
         </div>
     }
 }

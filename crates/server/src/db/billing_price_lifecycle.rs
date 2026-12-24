@@ -73,14 +73,53 @@ pub fn enrich_price(c:&Connection,kind:&str,mut value:serde_json::Value)->Result
  let id=value["id"].as_i64().ok_or_else(||bad("invalid price row"))?;let identity=price_identity(c,kind,id)?;let state=price_lifecycle(c,kind,id)?;let latest=latest_price_id(c,kind,&identity)?==id;
  value["enabled"]=state.enabled.into();value["deleted"]=state.deleted.into();value["is_latest"]=latest.into();value["effective"]=(latest&&state.enabled&&!state.deleted&&identity.2=="CNY").into();Ok(value)
 }
+/// Bound each response while allowing old current prices to be reached. The
+/// latest comparison intentionally includes disabled and archived versions.
+pub fn price_lifecycle_page(
+    c: &Connection, kind: &str, include_deleted: bool, before: Option<i64>,
+) -> Result<(Vec<serde_json::Value>, Option<i64>)> {
+    let table=pricing_table(kind)?;
+    let columns=match kind {
+        "token"=>"p.input_micro_per_million,p.output_micro_per_million,p.max_input_tokens,p.max_output_tokens,p.currency",
+        "unit"=>"p.currency,p.unit,p.micro_per_unit,p.max_quantity_milli",
+        "request"=>"p.micro_per_call,p.currency",
+        _=>unreachable!(),
+    };
+    let sql=format!("SELECT p.id,p.channel_id,p.model,{columns},s.value AS lifecycle,
+        NOT EXISTS (SELECT 1 FROM {table} newer WHERE newer.channel_id=p.channel_id
+            AND newer.model=p.model AND newer.currency=p.currency AND newer.id>p.id) AS is_latest
+        FROM {table} p LEFT JOIN settings s ON s.key=(?1 || p.id)
+        WHERE p.id<=?2 ORDER BY p.id DESC");
+    let mut statement=c.prepare(&sql)?;
+    let upper=before.map_or(i64::MAX,|id|id.saturating_sub(1));
+    let mut rows=statement.query(params![format!("pricing_lifecycle_v1:{kind}:"),upper])?;
+    let mut values=Vec::new();
+    let mut more=false;
+    while let Some(row)=rows.next()? {
+        let state=match row.get::<_,Option<String>>("lifecycle")? {
+            None=>PriceLifecycle{enabled:true,deleted:false},
+            Some(raw)=>serde_json::from_str(&raw).map_err(|_|bad("invalid stored price lifecycle"))?,
+        };
+        if state.deleted&&!include_deleted { continue; }
+        if values.len()==1000 {more=true;break;}
+        let mut value=match kind {
+            "token"=>serde_json::to_value(price_row(row)?),
+            "unit"=>serde_json::to_value(unit_price_row(row)?),
+            "request"=>serde_json::to_value(request_price_row(row)?),
+            _=>unreachable!(),
+        }.map_err(|_|bad("price serialization failed"))?;
+        let latest:bool=row.get("is_latest")?;
+        value["enabled"]=state.enabled.into();
+        value["deleted"]=state.deleted.into();
+        value["is_latest"]=latest.into();
+        value["effective"]=(latest&&state.enabled&&!state.deleted&&value["currency"]=="CNY").into();
+        values.push(value);
+    }
+    let next=if more {values.last().and_then(|r|r["id"].as_i64())}else{None};
+    Ok((values,next))
+}
 pub fn price_lifecycle_rows(c:&Connection,kind:&str,include_deleted:bool)->Result<Vec<serde_json::Value>> {
- let rows=match kind {
-  "token"=>list_prices(c)?.into_iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>,_>>(),
-  "unit"=>list_unit_prices(c)?.into_iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>,_>>(),
-  "request"=>list_request_prices(c)?.into_iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>,_>>(),
-  _=>return Err(bad("invalid pricing kind")),
- }.map_err(|_|bad("price serialization failed"))?;
- rows.into_iter().map(|row|enrich_price(c,kind,row)).filter_map(|row|match row {Ok(row) if !include_deleted&&row["deleted"]==true=>None,other=>Some(other)}).collect()
+    Ok(price_lifecycle_page(c,kind,include_deleted,None)?.0)
 }
 pub fn change_price_state(c:&Connection,kind:&str,id:i64,enabled:Option<bool>,actor:&str)->Result<serde_json::Value> {
  let c=tx(c)?;let identity=price_identity(&c,kind,id)?;let old=price_lifecycle(&c,kind,id)?;

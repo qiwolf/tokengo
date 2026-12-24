@@ -5,13 +5,13 @@ use serde_json::{json,Value};
 use wasm_bindgen::JsCast;
 
 #[component]
-pub fn ProxySettings(ctx:Ctx,scope:String,id:String,#[prop(optional)]network_family:Option<String>)->impl IntoView {
+pub fn ProxySettings(ctx:Ctx,scope:String,id:String,#[prop(optional)]network_family:Option<String>,#[prop(optional)]parent_busy:Option<RwSignal<bool>>)->impl IntoView {
     let scope=StoredValue::new(scope);let id=StoredValue::new(id);let initial_family=StoredValue::new(network_family);
     let policy=RwSignal::new(json!({"version":0,"mode":"inherit","has_credentials":false}));
     let mode=RwSignal::new("inherit".to_owned());let url=RwSignal::new(String::new());
     let family=RwSignal::new(initial_family.get_value().unwrap_or_default());
     let action=RwSignal::new("keep".to_owned());let username=RwSignal::new(String::new());let password=RwSignal::new(String::new());
-    let busy=RwSignal::new(false);let loaded=RwSignal::new(false);let error=RwSignal::new(String::new());let message=RwSignal::new(String::new());let revision=RwSignal::new(0u64);let generation=RwSignal::new(0u64);
+    let busy=parent_busy.unwrap_or_else(||RwSignal::new(false));let loaded=RwSignal::new(false);let error=RwSignal::new(String::new());let message=RwSignal::new(String::new());let revision=RwSignal::new(0u64);let generation=RwSignal::new(0u64);
     Effect::new(move |_|{let _=revision.get();generation.update(|n|*n+=1);let request_generation=generation.get_untracked();loaded.set(false);error.set(String::new());leptos::task::spawn_local(async move {
         let response=api::request("GET","/api/network/proxy-policies",None).await;
         if generation.try_get_untracked()!=Some(request_generation){return;}

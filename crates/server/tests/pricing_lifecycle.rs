@@ -50,3 +50,31 @@ async fn lifecycle_mutations_require_admin_and_current_immutable_identity(){
  for method in ["PUT","PATCH","DELETE"] {let body=if method=="PUT"{p.clone()}else{json!({"enabled":false})};assert_eq!(f.call(method,&format!("{path}/{id}"),&f.key,body).await.0,StatusCode::FORBIDDEN);}
  p["model"]=json!("different identity");assert_eq!(f.call("PUT",&format!("{path}/{id}"),&f.admin,p.clone()).await.0,StatusCode::BAD_REQUEST);p["model"]=json!("lifecycle-token");assert_eq!(f.call("PUT",&format!("{path}/{id}"),&f.admin,p.clone()).await.0,StatusCode::OK);assert_eq!(f.call("PUT",&format!("{path}/{id}"),&f.admin,p).await.0,StatusCode::CONFLICT);assert_eq!(f.call("PATCH",&format!("{path}/{id}"),&f.admin,json!({"enabled":false})).await.0,StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn current_prices_older_than_one_thousand_versions_are_reachable_without_reviving_history() {
+    let f=Fixture::new();
+    for kind in ["token","unit","request"] {
+        let (path,item,array,payload)=spec(kind);
+        let (status,first)=f.call("POST",path,&f.admin,payload).await;
+        assert_eq!(status,StatusCode::OK,"{first}");
+        let first_id=first[item]["id"].as_i64().unwrap();
+        let (table,fields,values)=match kind {
+            "token"=>("billing_prices","input_micro_per_million,output_micro_per_million,max_input_tokens,max_output_tokens","2,2,2,2"),
+            "unit"=>("billing_unit_prices","unit,micro_per_unit,max_quantity_milli","'second',2,2"),
+            _=>("billing_request_prices","micro_per_call","2"),
+        };
+        f.state.conn().execute(&format!("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1001)
+            INSERT INTO {table}(channel_id,model,created_ms,{fields}) SELECT 1,'newer',i,{values} FROM n"),[]).unwrap();
+        let (status,head)=f.call("GET",path,&f.admin,Value::Null).await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(head[array].as_array().unwrap().len(),1000);
+        let cursor=head["next_before_id"].as_i64().unwrap();
+        let (_,tail)=f.call("GET",&format!("{path}?before_id={cursor}"),&f.admin,Value::Null).await;
+        assert!(tail["next_before_id"].is_null());
+        assert_eq!(tail[array].as_array().unwrap().len(),2);
+        assert_eq!(tail[array][0]["is_latest"],false);
+        assert_eq!(tail[array][1]["id"],first_id);
+        assert_eq!(tail[array][1]["effective"],true);
+    }
+}

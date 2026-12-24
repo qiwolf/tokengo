@@ -1096,3 +1096,55 @@ async fn saved_pending_chain_is_callable_before_and_after_explicit_verification(
         assert_eq!(status,StatusCode::OK,"{result}");
     }
 }
+
+
+#[tokio::test]
+async fn shared_chat_key_and_target_switches_have_independent_scope() {
+    for (switch_key, switch_target) in [(false, true), (true, false), (false, false), (true, true)] {
+        let mut f = Fixture::new(ModelKind::Chat).await;
+        let provider = f.config.targets[0].provider_id;
+        let (status, body) = f.admin("POST", &format!("/api/providers/{provider}/credentials"),
+            json!({"key":"synthetic-second","label":"A2","models":[{"model":"bottom-0","upstream":"bottom-0"}]})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        f.state.conn().execute(
+            "UPDATE provider_channels SET switch_on_429=?1,switch_on_400=?1 WHERE id=?2",
+            rusqlite::params![switch_key, provider],
+        ).unwrap();
+        f.config.targets[0].switch_on_400 = switch_target;
+        f.config.targets[0].switch_on_429 = switch_target;
+        f.publish().await;
+        for code in [400, 429] {
+            f.clear();
+            f.upstreams[0].set(Behavior::Status(code));
+            let (status, reply) = f.call("shared-model").await;
+            assert_eq!(status.as_u16(), if switch_target { 200 } else { code }, "{reply}");
+            assert_eq!(f.upstreams[0].count(), 1 + usize::from(switch_key), "{code} key={switch_key} target={switch_target}");
+            assert_eq!(f.upstreams[1].count(), usize::from(switch_target));
+        }
+    }
+}
+
+#[tokio::test]
+async fn protocol_ineligible_target_does_not_mask_real_upstream_error() {
+    for eligible in [0, 1] {
+        let f = Fixture::new(ModelKind::Chat).await;
+        tokengo_server::protocol_config::save(&f.state.conn(), f.sources[eligible].0,
+            &tokengo_server::protocol_config::Capabilities {
+                native: vec![tokengo_server::protocol::Protocol::Responses],
+                ..Default::default()
+            }).unwrap();
+        f.publish().await;
+        f.upstreams[eligible].set(Behavior::Status(503));
+        let (status, reply) = f.request("POST", "/v1/responses", Some(&f.key), None,
+            json!({"model":"shared-model","input":"test"})).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{reply}");
+        assert_eq!(reply, json!({"error":{"message":"controlled failure"}}));
+        assert_eq!(f.upstreams[eligible].count(), 1);
+        assert_eq!(f.upstreams[1-eligible].count(), 0);
+        f.flush().await;
+        let record: (String, u16) = f.state.conn()
+            .query_row("SELECT status,http_status FROM requests ORDER BY id DESC LIMIT 1", [],
+                |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(record, ("failed".to_string(), 503));
+    }
+}

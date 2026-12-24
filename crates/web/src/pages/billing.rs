@@ -120,12 +120,12 @@ fn price_is_current(row:&Value,rows:&[Value])->bool {
     !rows.iter().any(|other|other["channel_id"]==row["channel_id"]&&other["model"]==row["model"]&&price_row_kind(other)==price_row_kind(row)&&row_currency(other)==row_currency(row)&&other["id"].as_i64()>row["id"].as_i64())
 }
 fn price_source_name(row:&Value,objects:&Value)->String {
-    api::rows(objects,"channels").iter().find(|o|o["id"]==row["channel_id"]).map(|o|api::text(o,"name")).unwrap_or_else(||"历史接入（名称未留存）".into())
+    objects["channels"].as_array().into_iter().flatten().find(|o|o["id"]==row["channel_id"]).map(|o|api::text(o,"name")).unwrap_or_else(||"历史接入（名称未留存）".into())
 }
 fn service_price(row:&Value)->bool {row["model"].as_str().is_some_and(|name|name.starts_with("passthrough:"))}
 fn price_model_name(row:&Value)->String {if service_price(row){"服务调用".into()}else{api::text(row,"model")}}
 fn price_effective(row:&Value,rows:&[Value],objects:&Value)->bool {
-    row_currency(row)=="CNY"&&row["enabled"]!=false&&row["deleted"]!=true&&price_is_current(row,rows)&&api::rows(objects,"channels").iter().any(|o|o["id"]==row["channel_id"]&&o["state"]=="active")
+    row_currency(row)=="CNY"&&row["enabled"]!=false&&row["deleted"]!=true&&price_is_current(row,rows)&&objects["channels"].as_array().into_iter().flatten().any(|o|o["id"]==row["channel_id"]&&o["state"]=="active")
 }
 fn ledger_identity(row: &Value) -> (String, String, String) {
     let source=named(row,"channel_name","历史上游接入");
@@ -194,16 +194,42 @@ fn PriceWorkspace(ctx:Ctx,objects:RwSignal<Value>)->impl IntoView {
 fn Budgets(ctx: Ctx) -> impl IntoView {
     let rows=RwSignal::new(Vec::<Value>::new());let busy=RwSignal::new(false);let error=RwSignal::new(String::new());
     let kind=RwSignal::new("user".to_string());let state=RwSignal::new("active".to_string());let currency=RwSignal::new("CNY".to_string());
-    let load=Callback::new(move |()|{busy.set(true);error.set(String::new());let q=state.get_untracked();let coin=currency.get_untracked();rows.set(Vec::new());leptos::task::spawn_local(async move{match api::request("GET",&format!("/api/budgets?state={q}&currency={coin}"),None).await{Ok(v)=>rows.set(api::rows(&v,"budgets")),Err(e)=>{ctx.note_err(&e);error.set(e.message);}}busy.set(false);});});
-    Effect::new(move |_|{state.get();currency.get();load.run(());});
+    let tasks=crate::page_tasks::PageTasks::new();
+    let next=RwSignal::new(None::<i64>);
+    let load=Callback::new(move |after:Option<i64>|{
+        busy.set(true);
+        error.set(String::new());
+        let q=state.get_untracked();
+        let coin=currency.get_untracked();
+        let scope=kind.get_untracked();
+        let mut path=format!("/api/budgets?state={q}&currency={coin}&scope={scope}");
+        if let Some(id)=after {
+            path.push_str(&format!("&after_scope_id={id}"));
+        }else{
+            rows.set(Vec::new());
+            next.set(None);
+        }
+        tasks.spawn(async move{
+            match api::request("GET",&path,None).await{
+                Ok(v)=>{
+                    next.set(v["next_after_scope_id"].as_i64().filter(|id|after.is_none_or(|old|*id>old)));
+                    rows.update(|all|all.extend(api::rows(&v,"budgets")));
+                }
+                Err(e)=>{ctx.note_err(&e);error.set(e.message);}
+            }
+            busy.set(false);
+        });
+    });
+    Effect::new(move |_|{state.get();currency.get();kind.get();load.run(None);});
     view!{<section class="card"><header class="card-head"><div><h2>"消费汇总"</h2><p class="muted small">"查看用户与 Key 的消费记录，不设置本地消费额度。"</p></div></header><div class="card-body">
-    <div class="billing-toolbar"><div class="billing-field"><label for="budget-currency">"币种"</label><select id="budget-currency" prop:value=currency disabled=move||busy.get() on:change=move|e|currency.set(event_target_value(&e))><option value="CNY">"人民币 CNY"</option><option value="USD">"历史美元 USD"</option></select></div><div class="billing-subnav" role="group" aria-label="消费记录维度"><button type="button" class:active=move||kind.get()=="user" aria-pressed=move||(kind.get()=="user").to_string() on:click=move |_|kind.set("user".into())>"用户记录"</button><button type="button" class:active=move||kind.get()=="key" aria-pressed=move||(kind.get()=="key").to_string() on:click=move |_|kind.set("key".into())>"Key 记录"</button></div><div class="billing-field"><label for="budget-state">"对象状态"</label><select id="budget-state" prop:value=state disabled=move||busy.get() on:change=move|e|state.set(event_target_value(&e))><option value="active">"当前有效"</option><option value="historical">"历史 / 已停用"</option><option value="all">"全部"</option></select></div><button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|load.run(())>"刷新记录"</button></div>
+    <div class="billing-toolbar"><div class="billing-field"><label for="budget-currency">"币种"</label><select id="budget-currency" prop:value=currency disabled=move||busy.get() on:change=move|e|currency.set(event_target_value(&e))><option value="CNY">"人民币 CNY"</option><option value="USD">"历史美元 USD"</option></select></div><div class="billing-subnav" role="group" aria-label="消费记录维度"><button type="button" disabled=move||busy.get() class:active=move||kind.get()=="user" aria-pressed=move||(kind.get()=="user").to_string() on:click=move |_|kind.set("user".into())>"用户记录"</button><button type="button" disabled=move||busy.get() class:active=move||kind.get()=="key" aria-pressed=move||(kind.get()=="key").to_string() on:click=move |_|kind.set("key".into())>"Key 记录"</button></div><div class="billing-field"><label for="budget-state">"对象状态"</label><select id="budget-state" prop:value=state disabled=move||busy.get() on:change=move|e|state.set(event_target_value(&e))><option value="active">"当前有效"</option><option value="historical">"历史 / 已停用"</option><option value="all">"全部"</option></select></div><button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|load.run(None)>"刷新记录"</button></div>
     <p class="muted small" role="status">"本地预算门限已取消；历史限额和冻结标记不再限制调用。费用与用量记录保留，历史预留金额不代表当前调用限制。"</p>
     <div class="table-wrap"><table class="billing-budgets"><thead><tr><th>"对象名称"</th><th>"所属用户"</th><th>"累计费用"</th><th>"历史预留金额"</th><th>"对象状态"</th></tr></thead><tbody>{move||rows.get().into_iter().filter(|r|r["scope"]==kind.get()).map(|r|{
         let name=named(&r,"object_name","历史对象");let owner=named(&r,"user_name","—");let spent=row_money(&r,"spent_micro");let reserved=row_money(&r,"reserved_micro");let status=state_label(&r);
         view!{<tr><td data-label="对象名称">{name}</td><td data-label="所属用户">{owner}</td><td data-label="累计费用">{spent}</td><td data-label="历史预留金额">{reserved}</td><td data-label="对象状态">{status}</td></tr>}
     }).collect_view()}</tbody></table></div>
     <p role="status" aria-live="polite">{move||if busy.get(){"正在加载消费记录…"}else if rows.get().iter().all(|r|r["scope"]!=kind.get()){"当前分类暂无消费记录。"}else{"消费记录已读取。"}}</p><p role="alert">{move||error.get()}</p>
+    <Show when=move||next.get().is_some()><button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|load.run(next.get_untracked())>"加载更多消费记录"</button></Show>
     <button type="button" class="ghost" on:click=move |_|ctx.go(crate::Page::Users)>"管理用户与 Key 身份"</button>
     </div></section>}
 }
@@ -307,7 +333,15 @@ fn model_price_endpoint(kind:&str)->&'static str {match kind{"unit"=>"/api/unit-
 async fn load_model_prices()->Result<Vec<Value>,crate::api::ApiErr> {
     let mut all=Vec::new();
     for (path,array) in [("/api/pricing?include_deleted=true","prices"),("/api/unit-pricing?include_deleted=true","unit_prices"),("/api/request-pricing?include_deleted=true","request_prices")] {
-        let response=api::request("GET",path,None).await?;all.extend(api::rows(&response,array));
+        let mut before=None::<i64>;
+        loop {
+            let url=before.map_or_else(||path.to_owned(),|id|format!("{path}&before_id={id}"));
+            let mut response=api::request("GET",&url,None).await?;
+            let next=response["next_before_id"].as_i64();
+            if let Some(page)=response.get_mut(array).and_then(Value::as_array_mut){all.append(page);}
+            let Some(id)=next.filter(|id|*id>0&&before.is_none_or(|old|*id<old)) else {break};
+            before=Some(id);
+        }
     }
     Ok(all)
 }
@@ -316,6 +350,7 @@ fn price_visible(row:&Value,scope:&str,rows:&[Value])->bool {
 }
 #[component]
 fn ModelPricing(ctx:Ctx,objects:RwSignal<Value>)->impl IntoView {
+    let visible_limit=RwSignal::new(500usize);
     let sources=price_sources(ctx);let versions=RwSignal::new("current".to_string());let rows=RwSignal::new(Vec::<Value>::new());
     let busy=RwSignal::new(false);let error=RwSignal::new(String::new());let message=RwSignal::new(String::new());
     let edit_target=RwSignal::new(None::<(&'static str,i64)>);let pending_delete=RwSignal::new(None::<Value>);
@@ -348,7 +383,11 @@ fn ModelPricing(ctx:Ctx,objects:RwSignal<Value>)->impl IntoView {
         let Some(option)=selected_price_option(&channel.get_untracked(),&model.get_untracked(),&sources.get_untracked(),&objects.get_untracked())else{error.set("请选择当前有效渠道上已配置的模型。".into());return;};
         let (path,item,body)=match model_price_payload(&option,&manual_kind.get_untracked(),&input.get_untracked(),&output.get_untracked(),&unit.get_untracked()){Ok(v)=>v,Err(e)=>{error.set(e);return;}};
         busy.set(true);error.set(String::new());message.set(String::new());
-        let editing=edit_target.get_untracked();let save_path=editing.map(|(path,id)|format!("{path}/{id}")).unwrap_or_else(||path.to_owned());
+        let editing=edit_target.get_untracked();
+        if editing.is_some_and(|(target,_)|target!=path){
+            busy.set(false);error.set("计价方式与原价格不符，请重新打开价格配置。".into());return;
+        }
+        let save_path=editing.map(|(path,id)|format!("{path}/{id}")).unwrap_or_else(||path.to_owned());
         leptos::task::spawn_local(async move {match api::request(if editing.is_some(){"PUT"}else{"POST"},&save_path,Some(body)).await {
             Ok(v)=>{match load_model_prices().await {Ok(all)=>rows.set(all),Err(e)=>{rows.update(|all|all.insert(0,v[item].clone()));error.set(format!("价格已保存，刷新列表失败：{}",e.message));}}message.set(if editing.is_some(){"价格已修改，新版本用于后续调用；历史账目保留。"}else{"人民币价格版本已创建。历史账目保留。"}.into());edit_target.set(None);billing_dialog("price-dialog",false);},
             Err(e)=>{ctx.note_err(&e);error.set(e.message);}}busy.set(false);});
@@ -396,21 +435,30 @@ fn ModelPricing(ctx:Ctx,objects:RwSignal<Value>)->impl IntoView {
     };
     view! {
         <section class="card"><header class="card-head"><div><h2>"模型价格"</h2><p class="muted small">"选择模型和来源渠道，自动使用对应计价方式与已配置参数。"</p></div><div class="account-actions"><button type="button" class="primary" disabled=move||busy.get() on:click=move |_|{edit_target.set(None);channel.set(String::new());model.set(String::new());on_selection.run(());billing_dialog("price-dialog",true);}>"配置人民币价格"</button><button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|load(())>"刷新价格"</button></div></header><div class="card-body">
-            <div class="billing-toolbar"><div class="billing-field"><label for="price-versions">"价格范围"</label><select id="price-versions" prop:value=versions on:change=move|e|versions.set(event_target_value(&e))><option value="current">"当前配置（含停用）"</option><option value="history">"历史版本（含美元）"</option><option value="deleted">"已删除"</option><option value="all">"全部版本"</option></select></div><p class="muted small">"新价格以人民币结算，最多6位小数；0 表示明确免费。"</p></div>
-            <div class="table-wrap"><table class="billing-price-table"><thead><tr><th>"模型 / 来源渠道"</th><th>"计价方式 / 价格"</th><th>"用量参考值"</th><th>"版本状态"</th><th>"操作"</th></tr></thead><tbody>{move||rows.get().into_iter().filter(|r|{price_visible(r,&versions.get(),&rows.get())}).map(|r|{
-                let source_name=price_source_name(&r,&objects.get());let model_label=price_model_name(&r);let current=price_effective(&r,&rows.get(),&objects.get())&&compatible_price_kind(&r,&sources.get());let legacy=row_currency(&r)!="CNY";let kind=price_row_kind(&r);
+            <div class="billing-toolbar"><div class="billing-field"><label for="price-versions">"价格范围"</label><select id="price-versions" prop:value=versions on:change=move|e|{visible_limit.set(500);versions.set(event_target_value(&e));}><option value="current">"当前配置（含停用）"</option><option value="history">"历史版本（含美元）"</option><option value="deleted">"已删除"</option><option value="all">"全部版本"</option></select></div><p class="muted small">"新价格以人民币结算，最多6位小数；0 表示明确免费。"</p></div>
+            <div class="table-wrap"><table class="billing-price-table"><thead><tr><th>"模型 / 来源渠道"</th><th>"计价方式 / 价格"</th><th>"用量参考值"</th><th>"版本状态"</th><th>"操作"</th></tr></thead><tbody>{move||{
+                let scope=versions.get();
+                let catalog=objects.get();
+                let options=sources.get();
+                let prices=rows.get();
+                prices.iter().filter(|r|price_visible(r,&scope,&prices)).take(visible_limit.get()).map(|r|{
+                let source_name=price_source_name(&r,&catalog);let model_label=price_model_name(&r);let current=price_effective(&r,&prices,&catalog)&&compatible_price_kind(&r,&options);let legacy=row_currency(&r)!="CNY";let kind=price_row_kind(&r);
                 let status=format!("{} · 版本 {}",if r["deleted"]==true {"已删除"}else if legacy {"历史美元"}else if r["enabled"]==false {"已停用"}else if current {"当前有效"}else{"历史 / 配置已变更"},api::text(&r,"id"));
                 let amount=match kind {"token"=>format!("输入 {} / 输出 {} / 百万 Token",row_money(&r,"input_micro_per_million"),row_money(&r,"output_micro_per_million")),"unit"=>format!("{} / {}",row_money(&r,"micro_per_unit"),unit_label(r["unit"].as_str().unwrap_or(""))),_=>format!("{} / 次",row_money(&r,"micro_per_call"))};
-                let cap=match kind {"token"=>format!("输入 {} / 总输出 {} Token",api::text(&r,"max_input_tokens"),api::text(&r,"max_output_tokens")),"unit"=>{let n=r["max_quantity_milli"].as_i64().map(quantity_milli_input).unwrap_or_else(||"未知".into());if duration_unit(r["unit"].as_str().unwrap_or("")){let task=sources.get().iter().find(|o|r["channel_id"].as_i64()==Some(o.source_id)&&r["model"].as_str()==Some(o.model.as_str())).map(|o|duration_subject(o.metadata["task_type"].as_str().unwrap_or(""))).unwrap_or("媒体");format!("{n} {task}秒")}else{format!("{n} {}",unit_label(r["unit"].as_str().unwrap_or("")))}},_=>"每次调用".into()};
+                let cap=match kind {"token"=>format!("输入 {} / 总输出 {} Token",api::text(&r,"max_input_tokens"),api::text(&r,"max_output_tokens")),"unit"=>{let n=r["max_quantity_milli"].as_i64().map(quantity_milli_input).unwrap_or_else(||"未知".into());if duration_unit(r["unit"].as_str().unwrap_or("")){let task=options.iter().find(|o|r["channel_id"].as_i64()==Some(o.source_id)&&r["model"].as_str()==Some(o.model.as_str())).map(|o|duration_subject(o.metadata["task_type"].as_str().unwrap_or(""))).unwrap_or("媒体");format!("{n} {task}秒")}else{format!("{n} {}",unit_label(r["unit"].as_str().unwrap_or("")))}},_=>"每次调用".into()};
                 view!{<tr><td data-label="模型 / 来源"><strong class="billing-price-model">{model_label}</strong><small class="billing-price-source">{source_name}</small></td><td data-label="计价方式 / 价格">{amount}</td><td data-label="用量参考值">{cap}</td><td data-label="版本状态"><span class="tag billing-price-version">{status}</span></td><td data-label="操作">{if service_price(&r) {view!{<button type="button" class="ghost" on:click=move |_|ctx.go(crate::Page::Services)>"管理服务价格"</button>}.into_any()}else if r["deleted"]==true {view!{<span class="muted small">"已归档，历史账目可查询"</span>}.into_any()}else{
-                    let edit_row=r.clone();let toggle_row=r.clone();let delete_row=r.clone();let latest=price_is_current(&r,&rows.get());let enabled=r["enabled"]!=false;
+                    let edit_row=r.clone();let toggle_row=r.clone();let delete_row=r.clone();let latest=price_is_current(&r,&prices);let enabled=r["enabled"]!=false;
                     view!{<div class="billing-price-actions">
                         <button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|edit_price.run(edit_row.clone())>{if legacy{"配置人民币价格"}else if latest{"修改"}else{"复制为新版本"}}</button>
                         {if latest&&!legacy {view!{<button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|change_state.run((toggle_row.clone(),!enabled))>{if enabled{"停用"}else{"启用"}}</button>}.into_any()}else{().into_any()}}
                         <button type="button" class="ghost danger" disabled=move||busy.get() on:click=move |_|{pending_delete.set(Some(delete_row.clone()));error.set(String::new());billing_dialog("price-delete-dialog",true);}>"删除"</button>
                     </div>}.into_any()
                 }}</td></tr>}
-            }).collect_view()}</tbody></table></div>
+            }).collect_view()}}</tbody></table></div>
+            <Show when=move||{
+                let scope=versions.get();let limit=visible_limit.get();
+                rows.with(|items|items.iter().filter(|r|price_visible(r,&scope,items)).nth(limit).is_some())
+            }><button type="button" class="ghost" on:click=move |_|visible_limit.update(|n|*n+=500)>"加载更多价格版本"</button></Show>
             <p role="status">{move||if busy.get(){"正在加载价格…"}else if rows.get().is_empty(){"暂无模型价格，请先选择模型配置。"}else{""}}</p><p role="alert">{move||error.get()}</p><p role="status">{move||message.get()}</p>
             <BillingDialog id="price-dialog" title="配置人民币价格" busy=busy><form on:submit=save><fieldset disabled=move||busy.get()><div class="form-grid">
                 {move||if edit_target.get().is_some(){view!{<div class="billing-selected-object" style="grid-column:1 / -1"><strong>{model.get()}</strong><p class="muted small">{selected.get().map(|o|o.channel).unwrap_or_default()}</p><p class="muted small">"修改当前模型和来源的价格；保存后生成新版本。"</p></div>}.into_any()}else{view!{<PriceModelSource prefix="price" channel=channel model=model options=sources objects=objects on_selection=on_selection/>}.into_any()}}
@@ -423,7 +471,7 @@ fn ModelPricing(ctx:Ctx,objects:RwSignal<Value>)->impl IntoView {
                     let selected_unit = unit.get();
                     view!{
                         <div id="price-scheme-summary" class="billing-selected-object" style="grid-column:1 / -1"><p><strong>{format!("{} · {}",task_label(metadata["task_type"].as_str().unwrap_or("unknown")),pricing_scheme_label(&kind))}</strong></p>{if metadata.is_null(){view!{<p role="alert">"未能读取模型计价配置，请刷新后重试。"</p>}.into_any()}else{().into_any()}}</div>
-                        {if metadata["pricing_kind"]=="unknown"{view!{<label for="price-kind">"计价方式（模型类型未配置）"</label><select id="price-kind" required prop:value=manual_kind on:change=move|e|{manual_kind.set(event_target_value(&e));input.set(String::new());output.set(String::new());unit.set(String::new());}><option value="">"请选择供应方实际计价方式"</option><option value="token">"按 Token"</option><option value="unit">"按时长 / 数量"</option><option value="request">"按次"</option></select>}.into_any()}else{().into_any()}}
+                        {if metadata["pricing_kind"]=="unknown"{view!{<label for="price-kind">"计价方式（模型类型未配置）"</label><select id="price-kind" required disabled=move||edit_target.get().is_some() prop:value=manual_kind on:change=move|e|{manual_kind.set(event_target_value(&e));input.set(String::new());output.set(String::new());unit.set(String::new());}><option value="">"请选择供应方实际计价方式"</option><option value="token">"按 Token"</option><option value="unit">"按时长 / 数量"</option><option value="request">"按次"</option></select>{move||edit_target.get().is_some().then(||view!{<p class="muted small" style="grid-column:1 / -1">"修改价格时计价方式固定。其他计价方式请通过“配置人民币价格”新增。"</p>})}}.into_any()}else{().into_any()}}
                         {if kind=="unit"{let units=api::rows(&metadata,"allowed_units");view!{<label for="price-unit">"计价单位"</label><select id="price-unit" required prop:value=unit on:change=move|e|{unit.set(event_target_value(&e));input.set(String::new());}><option value="">"请选择供应方实际使用的单位"</option>{units.into_iter().filter_map(|u|u.as_str().map(str::to_string)).map(|u|{let label=if duration_unit(&u){format!("{subject}{}",unit_label(&u))}else{unit_label(&u).to_string()};view!{<option value=u>{label}</option>}}).collect_view()}</select>}.into_any()}else{().into_any()}}
                         {if !kind.is_empty(){let price_label=match kind.as_str(){"token"=>"输入价格（元 / 百万 Token）".to_string(),"unit"=>format!("价格（元 / {}）",if selected_unit.is_empty(){"所选单位"}else{unit_label(&selected_unit)}),_=>"价格（元 / 次）".into()};view!{<label for="price-in">{price_label}</label><input id="price-in" required type="text" inputmode="decimal" prop:value=input aria-describedby="price-error" on:input=move|e|input.set(event_target_value(&e))/ >}.into_any()}else{().into_any()}}
                         {if kind=="token"{view!{
@@ -567,7 +615,7 @@ fn Usage(ctx: Ctx,objects:RwSignal<Value>) -> impl IntoView {
         });
     };
     fetch(default_usage_query(),None,false);
-    let run_search=move||{if busy.get_untracked(){return;}let n=match api::integer(&count.get_untracked(),"每批条数",true){Ok(v)if v<=200=>v,_=>{error.set("每批条数必须在1至200之间".into());return;}};let mut q=format!("limit={n}&state={}&currency=all",state.get_untracked());for (value,name) in [(user,"user_id"),(key,"key_id"),(channel,"source_group_id")] {if !value.get_untracked().is_empty(){q.push_str(&format!("&{name}={}",api::encode(&value.get_untracked())));}}if !model.get_untracked().trim().is_empty(){q.push_str(&format!("&model={}",api::encode(model.get_untracked().trim())));}match period_query(&period.get_untracked(),&start.get_untracked(),&end.get_untracked(),&start_time.get_untracked(),&end_time.get_untracked()){Ok(time)=>q.push_str(&time),Err(e)=>{error.set(e);return;}}fetch(q,None,false);};
+    let run_search=move||{if busy.get_untracked(){return;}let n=match api::integer(&count.get_untracked(),"每批条数",true){Ok(v)if v<=200=>v,_=>{error.set("每批条数必须在1至200之间".into());return;}};let mut q=format!("limit={n}&state={}&currency=all",state.get_untracked());for (value,name) in [(user,"user_id"),(key,"key_id"),(channel,"source_group_id")] {if !value.get_untracked().is_empty(){q.push_str(&format!("&{name}={}",api::encode(&value.get_untracked())));}}if !model.get_untracked().trim().is_empty(){q.push_str(&format!("&model={}",api::encode(model.get_untracked().trim())));}match period_query(&period.get_untracked(),&start.get_untracked(),&end.get_untracked(),&start_time.get_untracked(),&end_time.get_untracked()){Ok(time)=>q.push_str(&time),Err(e)=>{error.set(e);return;}}fetch(q,None,true);};
     let search=move|ev:leptos::ev::SubmitEvent|{ev.prevent_default();run_search();};
     view!{<section class="card billing-usage"><header class="card-head"><div><h2>"用量看板"</h2><p class="muted small">"查看区间消耗、用量趋势与调用明细。"</p></div><button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|fetch(active_query.get_untracked(),None,true)>"刷新"</button></header><div class="card-body">
     <form class="usage-filter-bar" on:submit=search><fieldset disabled=move||busy.get()><div class="usage-filter-row">
@@ -575,7 +623,7 @@ fn Usage(ctx: Ctx,objects:RwSignal<Value>) -> impl IntoView {
     <ObjectSelect id="usage-user" label="用户" group="users" value=user objects=objects active_only=current_only/>
     <ObjectSelect id="usage-key" label="API Key" group="keys" value=key objects=objects active_only=current_only owner=user/>
     <div class="billing-field"><label for="usage-model">"模型"</label><input id="usage-model" placeholder="全部模型" prop:value=model on:input=move|e|model.set(event_target_value(&e))/></div>
-    <div class="usage-inline-actions"><button type="submit" class="primary">{move||if busy.get(){"查询中…"}else{"查询"}}</button><button type="button" class="ghost" on:click=move |_|{period.set("today".into());start.set(String::new());end.set(String::new());start_time.set(String::new());end_time.set(String::new());user.set(String::new());key.set(String::new());channel.set(String::new());model.set(String::new());state.set(DEFAULT_USAGE_STATE.into());count.set(DEFAULT_USAGE_LIMIT.into());fetch(default_usage_query(),None,false);}>"重置"</button><button type="button" class="ghost" aria-controls="usage-advanced" aria-expanded=move||advanced.get().to_string() on:click=move |_|advanced.update(|open|*open=!*open)>"更多筛选"</button></div>
+    <div class="usage-inline-actions"><button type="submit" class="primary">{move||if busy.get(){"查询中…"}else{"查询"}}</button><button type="button" class="ghost" on:click=move |_|{period.set("today".into());start.set(String::new());end.set(String::new());start_time.set(String::new());end_time.set(String::new());user.set(String::new());key.set(String::new());channel.set(String::new());model.set(String::new());state.set(DEFAULT_USAGE_STATE.into());count.set(DEFAULT_USAGE_LIMIT.into());fetch(default_usage_query(),None,true);}>"重置"</button><button type="button" class="ghost" aria-controls="usage-advanced" aria-expanded=move||advanced.get().to_string() on:click=move |_|advanced.update(|open|*open=!*open)>"更多筛选"</button></div>
     </div><div id="usage-advanced" class="usage-advanced" hidden=move||!advanced.get()>
 
     <ObjectSelect id="usage-channel" label="渠道" group="source_groups" value=channel objects=objects active_only=current_only/>

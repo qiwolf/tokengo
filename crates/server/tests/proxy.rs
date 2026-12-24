@@ -1252,6 +1252,35 @@ async fn streaming_is_passed_through_and_usage_is_scraped() {
     assert_eq!((rows[0].2, rows[0].3), (21, 13), "SSE 里的 usage 要抠出来记账");
 }
 
+// An error after committing data must reach the client without losing the
+// already-delivered prefix. A buffered to_bytes() would discard that prefix.
+async fn native_chat_stream(f: &Fixture, model: &str) -> (String, Option<String>) {
+    use futures_util::StreamExt;
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri(CHAT)
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"model":model,"stream":true,"messages":[]}).to_string(),
+        ))
+        .unwrap();
+    let response = app(f.state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    let mut bytes = Vec::new();
+    let mut error = None;
+    while let Some(chunk) = stream.next().await {
+        assert!(error.is_none(), "the stream continued after a terminal error");
+        match chunk {
+            Ok(chunk) => bytes.extend_from_slice(&chunk),
+            Err(e) => error = Some(e.to_string()),
+        }
+    }
+    f.flush_diagnostic_writes().await;
+    (String::from_utf8(bytes).unwrap(), error)
+}
+
 #[tokio::test]
 async fn a_clean_eof_without_a_terminal_event_is_not_a_success_or_retried() {
     let f = fixture();
@@ -1260,9 +1289,9 @@ async fn a_clean_eof_without_a_terminal_event_is_not_a_success_or_retried() {
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\"}}]}}]}\n\n")).await;
     let channel = f.add_channel("partial", &m.base, ChannelSpec::default());
     f.serve("partial", &[channel]);
-    let (_, body, _) = post(&f, CHAT, Some(KEY),
-        json!({"model":"partial","stream":true,"messages":[]})).await;
-    assert!(String::from_utf8_lossy(&body).contains("tool_calls"));
+    let (body, error) = native_chat_stream(&f, "partial").await;
+    assert!(body.contains("tool_calls"));
+    assert!(error.unwrap().contains("结束标记"));
     let rows = f.request_rows();
     assert_eq!(rows[0].0, "failed", "clean HTTP EOF is not proof of a complete answer");
     assert!(rows[0].5.as_deref().unwrap_or("").contains("结束标记"));
@@ -2616,15 +2645,15 @@ async fn long_retry_after_allows_fallback_without_persistent_cooldown() {
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["choices"][0]["message"]["content"], "你好");
     let att = f.attempts();
-    assert_eq!(att.len(), 4);
+    assert_eq!(att.len(), 2);
     assert_eq!(att[0].0, a.0);
     assert_eq!(att[0].2, Some(429));
-    assert_eq!(att[3].0, b.0);
-    assert_eq!(m.count(), 3);
+    assert_eq!(att[1].0, b.0);
+    assert_eq!(m.count(), 1);
     assert_no_model_cooldowns(&f.state.conn());
     m.inner.replies.lock().unwrap().push_back(Reply::Ok);
     assert_eq!(post(&f, CHAT, Some(KEY), json!({"model":"mock-chat","messages":[]})).await.0, StatusCode::OK);
-    assert_eq!(m.count(), 4);
+    assert_eq!(m.count(), 2);
     assert_eq!(good.count(), 1);
 
     let f2 = fixture();
@@ -2653,7 +2682,7 @@ async fn long_retry_after_allows_fallback_without_persistent_cooldown() {
 async fn the_channel_order_can_be_moved_and_the_route_follows() {
     let f = fixture();
     f.with_key();
-    // 第一条返回 429，重试后切换渠道。
+    // 第一条返回长等待 429，直接切换渠道。
     let slow = start_mock(Reply::RateLimited(300)).await;
     let good = start_mock(Reply::Ok).await;
     let a = f.add_channel("排前面的渠道", &slow.base, ChannelSpec::default());
@@ -4459,5 +4488,53 @@ async fn rerank_document_backfill_precedes_runtime_validation() {
             assert_eq!(upstream.seen()[0].path, "/v1/rerank");
             assert_eq!(upstream.seen()[0].body["documents"], request["documents"], "request documents must reach the provider unchanged");
         }
+    }
+}
+
+
+#[tokio::test]
+async fn native_chat_eof_requires_a_terminal_event_or_all_finished_choices() {
+    const STOP: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    for finished in [false, true] {
+        let f = fixture();
+        f.with_key();
+        let mut chunks = vec![(0, STREAM_TEXT)];
+        if finished { chunks.push((0, STOP)); }
+        let first = start_mock(Reply::TimedSse(chunks)).await;
+        let backup = start_mock(Reply::Sse).await;
+        let a = f.add_channel("native", &first.base, ChannelSpec::default());
+        let b = f.add_channel("unused", &backup.base, ChannelSpec::default());
+        f.serve("mock-chat", &[a, b]);
+        let (body, error) = native_chat_stream(&f, "mock-chat").await;
+        assert_eq!(error.is_none(), finished);
+        assert_eq!(body, if finished { format!("{STREAM_TEXT}{STOP}") } else { STREAM_TEXT.to_owned() });
+        assert_eq!(first.count(), 1);
+        assert_eq!(backup.count(), 0);
+        assert_eq!(f.request_rows()[0].0, if finished { "ok" } else { "failed" });
+    }
+}
+
+#[tokio::test]
+async fn direct_vector_invalid_batch_rows_are_rejected_before_committing() {
+    let embed = json!({"model":"mock-chat","input":["one","two"]});
+    let rank = json!({"model":"mock-chat","query":"test","documents":["one","two","three"],"top_n":2});
+    for (path, request, body) in [
+        ("/v1/embeddings", &embed, r#"{"data":[{"index":0,"embedding":[1]}]}"#),
+        ("/v1/embeddings", &embed, r#"{"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]}"#),
+        ("/v1/rerank", &rank, r#"{"results":[{"index":99,"relevance_score":1},{"index":0,"relevance_score":0.1}]}"#),
+        ("/v1/rerank", &rank, r#"{"results":[{"index":0,"relevance_score":1},{"index":0,"relevance_score":0.1}]}"#),
+        ("/v1/rerank", &rank, r#"{"results":[{"index":0,"relevance_score":1}]}"#),
+    ] {
+        let f = fixture();
+        f.with_key();
+        f.state.routing().cfg.retry_times = 0;
+        let m = start_mock(Reply::Status(200, body)).await;
+        let source = f.add_channel("malformed", &m.base, ChannelSpec::default());
+        f.serve("mock-chat", &[source]);
+        let (status, reply, _) = post(&f, path, Some(KEY), request.clone()).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body} {reply:?}");
+        assert_eq!(m.count(), 1);
+        f.flush_diagnostic_writes().await;
+        assert_eq!(f.request_rows()[0].0, "failed");
     }
 }

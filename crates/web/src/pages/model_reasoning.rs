@@ -74,7 +74,7 @@ pub(crate) fn thinking_modes_label(c: &ReasoningCapability) -> String {
     }
 }
 #[component]
-pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(optional)] label: Option<String>) -> impl IntoView {
+pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(optional)] label: Option<String>, #[prop(optional)] parent_busy:Option<RwSignal<bool>>) -> impl IntoView {
     let diagnostics_open = RwSignal::new(false);
     let lifecycle=Arc::new(Mutex::new(ReasoningEpoch::default()));
     let cleanup=lifecycle.clone();on_cleanup(move||cleanup.lock().unwrap().dispose());
@@ -84,7 +84,7 @@ pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(opt
     let manual = RwSignal::new(String::new());
     let manual_mode = RwSignal::new("source".to_string());
     let default = RwSignal::new(String::new());
-    let busy = RwSignal::new(false);
+    let busy = parent_busy.unwrap_or_else(||RwSignal::new(false));
     let loaded = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let message = RwSignal::new(String::new());

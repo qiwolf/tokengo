@@ -35,7 +35,7 @@ impl Fixture {
         return axum::response::Response::builder().header("content-type","text/event-stream").body(axum::body::Body::from_stream(stream)).unwrap();
     }
     Json(json!({"choices":[{"message":{"content":"hello"}}],"usage":{"prompt_tokens":10,"completion_tokens":2}})).into_response()
-  } })).route("/v1/embeddings",post(||async {Json(json!({"data":[{"index":0,"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":12}}))}))
+  } })).route("/v1/embeddings",post(||async {Json(json!({"data":[{"index":0,"embedding":[0.1,0.2]},{"index":1,"embedding":[0.3,0.4]}],"usage":{"prompt_tokens":12}}))}))
   .route("/missing/v1/chat/completions",post(||async {Json(json!({"choices":[{"message":{"content":"no usage"}}]}))}))
   .route("/fault/v1/chat/completions",post(||async{(axum::http::StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":{"message":"failed"},"usage":{"prompt_tokens":3,"completion_tokens":1}})))}));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -449,6 +449,7 @@ async fn embedding_usage_and_tool_rounds_are_distinct_attributed_ledger_entries(
         )
         .await;
     assert_eq!(s, 200, "{v}");
+    assert_eq!(v["data"].as_array().unwrap().len(), 2);
     {
         let c = f.state.conn();
         let rows = db::billing::usage(&c, &Default::default()).unwrap();
