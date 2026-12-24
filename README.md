@@ -1,5 +1,7 @@
 # TokenGo
 
+**本次更新 [v0.34.0-qiwolf.42](docs/releases/v0.34.0-qiwolf.42.md)**。修复图片异常结算、路由切换、流式截断、用量重试和面板配置保存。[验收状态](docs/acceptance-status.md)
+
 **当前正式版 [v0.34.0-qiwolf.41](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.41)**。KEY 限流可清空并恢复继承，渠道探测保存前复核管理员会话。[版本说明](docs/releases/v0.34.0-qiwolf.41.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf41-release/README.md)。
 
 **上一正式版 [v0.34.0-qiwolf.40](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.40)**。用户可在账号授权内管理名下 KEY 的模型，自建 OpenAI 兼容图像上游可按渠道配置。[版本说明](docs/releases/v0.34.0-qiwolf.40.md) · [发行收据](docs/acceptance/2026-12-09-qiwolf40-release/README.md)。

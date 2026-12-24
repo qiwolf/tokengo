@@ -1,5 +1,7 @@
 # TokenGo
 
+**Update [v0.34.0-qiwolf.42](docs/releases/v0.34.0-qiwolf.42.md).** Fixes image settlement, request failover, incomplete streams, usage retries and panel edits. [Validation](docs/acceptance-status.md)
+
 **Current stable release [v0.34.0-qiwolf.41](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.41).** Clearing a key rate limit restores inheritance. Channel discovery rechecks the administrator session before saving. [Release notes](docs/releases/v0.34.0-qiwolf.41.md) · [Release receipt](docs/acceptance/2026-12-09-qiwolf41-release/README.md).
 
 **Previous stable release [v0.34.0-qiwolf.40](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.40).** Account owners can manage model assignments on their keys. Self-hosted OpenAI-compatible image upstreams are configurable per channel. [Release notes](docs/releases/v0.34.0-qiwolf.40.md) · [Release receipt](docs/acceptance/2026-12-09-qiwolf40-release/README.md).
