@@ -1,5 +1,14 @@
 # 更新日志 / Changelog
 
+## v0.34.0-qiwolf.43 — 安全加固、读写解耦与面板交互修复
+
+2026-12-29，基于审计修复后端安全与稳定性问题，解耦高频读查询锁竞争，并统一控制台弹窗尺寸、按钮规范与页面跳转逻辑。数据库继续使用 schema 52。[版本说明](docs/releases/v0.34.0-qiwolf.43.md)
+
+- 修复 `LoginGate` 全局计数在异常用户名洪泛时误锁合法账号的问题；支持可选 `TOKENGO_TRUSTED_PROXIES` 可信代理来源 IP 校验。
+- 为非流式上游响应正文与探活读取增加上限保护（默认 64 MiB / 1 MiB），防范低内存容器 OOM；补齐全站 HTTP 安全响应头与主密钥原子 `0600` 创建；脱敏数据库与加密 500 内部错误。
+- 新增 `routes::read_db` 独立只读 WAL 快照卸载 `admin`/`billing`/`account_overview` 高频读查询，减轻 Tokio 工作线程与共享写锁竞争。
+- 消除前端 WASM 多处 `.lock().unwrap()` / `Option::unwrap()` 潜在崩溃；新增可访问非阻塞 `ConfirmDialog`；统一弹窗分级尺寸、防底层滚动穿透、桌面 36px / 表格 30px 按钮高度与底部按钮顺序；修复 `Escape` 焦点劫持与跨页滚动/历史栈问题。
+
 ## v0.34.0-qiwolf.42 — 网关、计费和管理面板
 
 2026-12-24，服务端与 Web 已部署源码 `aa98f05`，主分支 CI 通过。切换时 1 次新请求收到 503，后续仍观察到间歇性 Responses 502。[生产验收记录](docs/acceptance/2026-12-24-qiwolf42-production/README.md)。

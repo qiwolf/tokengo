@@ -1,5 +1,7 @@
 # TokenGo
 
+**Current release [v0.34.0-qiwolf.43](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.43).** Security & stability hardening (LoginGate DoS fix, upstream body caps, HTTP security headers, read-only WAL snapshot offload) and unified panel dialogs, button sizing, and navigation focus. [Release notes](docs/releases/v0.34.0-qiwolf.43.md)
+
 **Production deployment [v0.34.0-qiwolf.42](docs/releases/v0.34.0-qiwolf.42.md).** Fixes image settlement, request failover, incomplete streams, usage retries and panel edits. [Production checks and known issues](docs/acceptance/2026-12-24-qiwolf42-production/README.md)
 
 **Current stable release [v0.34.0-qiwolf.41](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.41).** Clearing a key rate limit restores inheritance. Channel discovery rechecks the administrator session before saving. [Release notes](docs/releases/v0.34.0-qiwolf.41.md) · [Release receipt](docs/acceptance/2026-12-09-qiwolf41-release/README.md).
