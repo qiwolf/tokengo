@@ -38,19 +38,28 @@ struct StatsQuery {hours:Option<i64>}
 #[serde(deny_unknown_fields)]
 struct LogsQuery {limit:Option<u32>,before_id:Option<i64>}
 async fn stats(grant:UserGrant,State(state):State<SharedState>,Query(q):Query<StatsQuery>)->Result<Json<serde_json::Value>,ApiError> {
-    let c=state.conn();let owner=grant.owner(&c)?;
     let hours=q.hours.unwrap_or(24).clamp(1,2160);
-    let stats=account_overview::stats_since(&c,owner,db::now_ms()-hours*3600000).map_err(|_|ApiError::internal("调用统计暂不可用"))?;
+    let stats=super::read_db(&state, move |c| {
+        let owner=grant.owner(c)?;
+        account_overview::stats_since(c,owner,db::now_ms()-hours*3600000).map_err(|_|ApiError::internal("调用统计暂不可用"))
+    }).await?;
     Ok(Json(json!({"window_hours":hours,"stats":stats})))
 }
 async fn logs(grant:UserGrant,State(state):State<SharedState>,Query(q):Query<LogsQuery>)->Result<Json<account_overview::RequestPage>,ApiError> {
-    let c=state.conn();let owner=grant.owner(&c)?;
     if q.before_id.is_some_and(|id|id<=0) {return Err(ApiError::bad_request("分页位置无效"))}
-    Ok(Json(account_overview::recent(&c,owner,q.limit.unwrap_or(100).clamp(1,1000),q.before_id).map_err(|_|ApiError::internal("调用记录暂不可用"))?))
+    let limit=q.limit.unwrap_or(100).clamp(1,1000);
+    let before_id=q.before_id;
+    let page=super::read_db(&state, move |c| {
+        let owner=grant.owner(c)?;
+        account_overview::recent(c,owner,limit,before_id).map_err(|_|ApiError::internal("调用记录暂不可用"))
+    }).await?;
+    Ok(Json(page))
 }
 async fn detail(grant:UserGrant,State(state):State<SharedState>,Path(id):Path<i64>)->Result<Json<account_overview::RequestDetail>,ApiError> {
-    let c=state.conn();let owner=grant.owner(&c)?;
-    let detail=account_overview::detail(&c,owner,id).map_err(|_|ApiError::internal("调用详情暂不可用"))?.ok_or_else(||ApiError::not_found("请求不存在或已按保留期限清理"))?;
+    let detail=super::read_db(&state, move |c| {
+        let owner=grant.owner(c)?;
+        account_overview::detail(c,owner,id).map_err(|_|ApiError::internal("调用详情暂不可用"))?.ok_or_else(||ApiError::not_found("请求不存在或已按保留期限清理"))
+    }).await?;
     Ok(Json(detail))
 }
 #[cfg(test)]

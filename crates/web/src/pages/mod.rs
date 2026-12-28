@@ -283,6 +283,38 @@ pub fn ModuleDialog(open: RwSignal<bool>, title: String, #[prop(optional)] busy:
     }
 }
 
+/// 可访问的非阻塞确认弹窗，基于原生 `ModuleDialog`（支持 Escape、焦点循环与返回触发控件）。
+#[component]
+pub fn ConfirmDialog(
+    open: RwSignal<bool>,
+    title: String,
+    message: Signal<String>,
+    #[prop(optional)] confirm_label: Option<&'static str>,
+    #[prop(optional)] danger: bool,
+    #[prop(optional)] busy: Option<RwSignal<bool>>,
+    on_confirm: Callback<()>,
+) -> impl IntoView {
+    let is_busy = move || busy.map(|b| b.get()).unwrap_or(false);
+    let confirm_class = if danger { "ghost danger" } else { "primary" };
+    let label = confirm_label.unwrap_or("确认");
+    view! {
+        <ModuleDialog open=open title=title busy=busy.unwrap_or_else(|| RwSignal::new(false))>
+            <div class="account-form">
+                <p class="account-help" role="alert">{move || message.get()}</p>
+                <div class="account-actions">
+                    <button type="button" class="ghost" disabled=is_busy on:click=move |_| open.set(false)>"取消"</button>
+                    <button type="button" class=confirm_class disabled=is_busy on:click=move |_| {
+                        if !is_busy() {
+                            open.set(false);
+                            on_confirm.run(());
+                        }
+                    }>{label}</button>
+                </div>
+            </div>
+        </ModuleDialog>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -233,7 +233,9 @@ async fn budgets(
     State(state): State<SharedState>,
     Query(q): Query<BudgetQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let (rows,next)=db::billing_management::budget_page(&state.conn(),q.scope.as_deref(),q.scope_id,q.state.as_deref(),&q.currency,q.after_scope_id).map_err(mutation_error)?;
+    let (rows,next)=super::read_db(&state, move |conn| {
+        db::billing_management::budget_page(conn,q.scope.as_deref(),q.scope_id,q.state.as_deref(),&q.currency,q.after_scope_id).map_err(mutation_error)
+    }).await?;
     Ok(Json(json!({"budget_enforcement":false,"budgets":rows,"next_after_scope_id":next})))
 }
 async fn update_budget(_auth:AdminAuth)->Result<Json<Value>,ApiError> {
@@ -244,14 +246,13 @@ async fn admin_usage(
     State(state): State<SharedState>,
     Query(q): Query<UsageQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut response = {
-        let conn = state.conn();
+    let mut response = super::read_db(&state, move |conn| {
         let lifecycle_state=db::billing_management::validated_state(q.state.as_deref(),"all").map_err(mutation_error)?;
-        let catalog=if lifecycle_state=="active" {db::billing_management::current_objects(&conn)?}else{db::billing_management::objects(&conn)?};
-        let (entries,next)=billing::usage_page_with_catalog(&conn,&q,Some(&catalog)).map_err(mutation_error)?;
+        let catalog=if lifecycle_state=="active" {db::billing_management::current_objects(conn)?}else{db::billing_management::objects(conn)?};
+        let (entries,next)=billing::usage_page_with_catalog(conn,&q,Some(&catalog)).map_err(mutation_error)?;
         let entries=db::billing_management::enrich_entries_with_catalog(entries,&catalog)?;
-        json!({"budget_enforcement":false,"entries":entries,"next_before_id":next})
-    };
+        Ok(json!({"budget_enforcement":false,"entries":entries,"next_before_id":next}))
+    }).await?;
     apply_reporting(&state,&mut response).await;
     Ok(Json(response))
 }
@@ -314,19 +315,20 @@ async fn self_usage(
     State(state): State<SharedState>,
     Query(mut q): Query<UsageQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    q.user_id=Some(key.auth.user_id);q.key_id=Some(key.auth.key_id);
-    let mut response = {
-        let conn=state.conn();
-        let (entries,next)=billing::usage_page(&conn,&q).map_err(mutation_error)?;
+    let user_id = key.auth.user_id;
+    let key_id = key.auth.key_id;
+    q.user_id=Some(user_id);q.key_id=Some(key_id);
+    let mut response = super::read_db(&state, move |conn| {
+        let (entries,next)=billing::usage_page(conn,&q).map_err(mutation_error)?;
         let currency=billing::usage_currency(&q).map_err(mutation_error)?;
         let currencies=if currency=="all" {vec!["CNY","USD"]}else{vec![currency]};
         let mut budgets=Vec::new();
         for currency in currencies {
-            budgets.extend(billing::budgets_currency(&conn,Some("user"),Some(key.auth.user_id),currency)?);
-            budgets.extend(billing::budgets_currency(&conn,Some("key"),Some(key.auth.key_id),currency)?);
+            budgets.extend(billing::budgets_currency(conn,Some("user"),Some(user_id),currency)?);
+            budgets.extend(billing::budgets_currency(conn,Some("key"),Some(key_id),currency)?);
         }
-        json!({"budget_enforcement":false,"entries":entries,"next_before_id":next,"budgets":budgets})
-    };
+        Ok(json!({"budget_enforcement":false,"entries":entries,"next_before_id":next,"budgets":budgets}))
+    }).await?;
     apply_reporting(&state,&mut response).await;
     Ok(Json(response))
 }

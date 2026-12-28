@@ -145,6 +145,34 @@ pub fn client_ip_with_peer(
     client_ip(headers).or(peer_ip)
 }
 
+/// 在阻塞线程池上使用独立只读 WAL 快照执行重查询，避免占用 Tokio worker 或阻塞写连接锁。
+/// 内存库（测试环境 `:memory:`）自动回退到共享连接。
+pub async fn read_db<T: Send + 'static>(
+    state: &crate::SharedState,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        if state.cfg.db_path == std::path::Path::new(":memory:") {
+            return f(&state.conn());
+        }
+        let conn = rusqlite::Connection::open_with_flags(
+            &state.cfg.db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(crate::db::DbError::from)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(crate::db::DbError::from)?;
+        conn.execute_batch("BEGIN DEFERRED")
+            .map_err(crate::db::DbError::from)?;
+        let res = f(&conn);
+        let _ = conn.execute_batch("COMMIT");
+        res
+    })
+    .await
+    .map_err(|_| ApiError::internal("读取任务执行失败"))?
+}
+
 /// 暂未实现端点的统一响应：明确说"还没做"，并标出属于哪个阶段。
 /// 阶段推进时逐个替换掉，最终应该只剩 0 个调用点。
 pub fn unbuilt(stage: u8, route: &str) -> Response {

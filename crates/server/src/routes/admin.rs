@@ -1828,33 +1828,35 @@ async fn stats(
     Query(q): Query<StatsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let hours = q.hours.unwrap_or(24).clamp(1, 24 * 90);
-    let conn = state.conn();
-    let s = requests::stats_since(&conn, now_ms() - hours * 3600 * 1000)?;
-
-    // 附上渠道名，面板不用再查一次
-    let names = channels::names(&conn)?;
-    let display_labels = channels::statistics_display_labels(&conn)?;
-    let mut v = serde_json::to_value(&s).map_err(|e| ApiError::internal(e.to_string()))?;
-    if let Some(arr) = v.get_mut("by_channel").and_then(|x| x.as_array_mut()) {
-        for item in arr.iter_mut() {
-            let id = item.get("channel_id").and_then(|x| x.as_i64()).unwrap_or(0);
-            let name = names.get(&id);
-            if let Some(obj) = item.as_object_mut() {
-                obj.insert("channel_name".into(), serde_json::json!(name));
-                obj.insert("display_label".into(), serde_json::json!(display_labels.get(&id)));
-                let attempts = obj.get("attempts").and_then(|x| x.as_i64()).unwrap_or(0);
-                let succ = obj.get("successes").and_then(|x| x.as_i64()).unwrap_or(0);
-                obj.insert(
-                    "success_rate".into(),
-                    serde_json::json!(if attempts > 0 {
-                        (succ as f64 / attempts as f64 * 1000.0).round() / 10.0
-                    } else {
-                        0.0
-                    }),
-                );
+    let v = super::read_db(&state, move |conn| {
+        let s = requests::stats_since(conn, now_ms() - hours * 3600 * 1000)?;
+        // 附上渠道名，面板不用再查一次
+        let names = channels::names(conn)?;
+        let display_labels = channels::statistics_display_labels(conn)?;
+        let mut v = serde_json::to_value(&s).map_err(|e| ApiError::internal(e.to_string()))?;
+        if let Some(arr) = v.get_mut("by_channel").and_then(|x| x.as_array_mut()) {
+            for item in arr.iter_mut() {
+                let id = item.get("channel_id").and_then(|x| x.as_i64()).unwrap_or(0);
+                let name = names.get(&id);
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("channel_name".into(), serde_json::json!(name));
+                    obj.insert("display_label".into(), serde_json::json!(display_labels.get(&id)));
+                    let attempts = obj.get("attempts").and_then(|x| x.as_i64()).unwrap_or(0);
+                    let succ = obj.get("successes").and_then(|x| x.as_i64()).unwrap_or(0);
+                    obj.insert(
+                        "success_rate".into(),
+                        serde_json::json!(if attempts > 0 {
+                            (succ as f64 / attempts as f64 * 1000.0).round() / 10.0
+                        } else {
+                            0.0
+                        }),
+                    );
+                }
             }
         }
-    }
+        Ok(v)
+    })
+    .await?;
     Ok(Json(serde_json::json!({
         "window_hours": hours,
         "stats": v,
@@ -1872,8 +1874,7 @@ async fn logs(
     Query(q): Query<LogsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let limit = q.limit.unwrap_or(100).clamp(1, 1000);
-    let conn = state.conn();
-    let rows = requests::recent(&conn, limit)?;
+    let rows = super::read_db(&state, move |conn| Ok(requests::recent(conn, limit)?)).await?;
     Ok(Json(serde_json::json!({ "logs": rows })))
 }
 
@@ -1883,9 +1884,11 @@ async fn request_detail(
     Path(id): Path<i64>,
 ) -> Result<Json<requests::RequestDetail>, ApiError> {
     if id <= 0 { return Err(ApiError::bad_request("请求号必须是正整数")); }
-    let conn = state.conn();
-    let detail = requests::detail(&conn, id)?
-        .ok_or_else(|| ApiError::not_found("请求不存在或已按保留期限清理"))?;
+    let detail = super::read_db(&state, move |conn| {
+        requests::detail(conn, id)?
+            .ok_or_else(|| ApiError::not_found("请求不存在或已按保留期限清理"))
+    })
+    .await?;
     Ok(Json(detail))
 }
 

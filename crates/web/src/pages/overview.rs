@@ -114,11 +114,19 @@ fn AdminOverview(ctx: Ctx) -> impl IntoView {
             recent_busy.set(false);
         });
     };
-    let retry_account=move |id:i64,model:String|{
-        if clear_busy.get_untracked(){return;}
-        if !web_sys::window().and_then(|w|w.confirm_with_message("允许下一条真实调用恢复试用？").ok()).unwrap_or(false){return;}
+    let retry_confirm_open = RwSignal::new(false);
+    let pending_retry = RwSignal::new(None::<(i64, String)>);
+    let do_retry_account = Callback::new(move |()| {
+        if clear_busy.get_untracked() { return; }
+        let Some((id, model)) = pending_retry.get_untracked() else { return; };
+        pending_retry.set(None);
         clear_busy.set(true);
         tasks.spawn(async move{match api::retry_account(id,model).await{Ok(())=>reload(),Err(e)=>ctx.say(e.message)}clear_busy.set(false);});
+    });
+    let retry_account=move |id:i64,model:String|{
+        if clear_busy.get_untracked(){return;}
+        pending_retry.set(Some((id, model)));
+        retry_confirm_open.set(true);
     };
     let refresh_timer = crate::every(5000, refresh_active);
     on_cleanup(move || crate::stop_timer(refresh_timer));
@@ -370,6 +378,7 @@ fn AdminOverview(ctx: Ctx) -> impl IntoView {
             </div>
                 </div>
             </super::ModuleDialog>
+            <super::ConfirmDialog open=retry_confirm_open title="确认恢复试用".to_string() message=Signal::derive(|| "允许下一条真实调用恢复试用？".to_string()) confirm_label="确认恢复" danger=false busy=clear_busy on_confirm=do_retry_account/>
             <super::ModuleDialog open=metric_open title="统计明细".to_string()><h3>{move ||metric_detail.get().0}</h3><p>{move ||metric_detail.get().1}</p></super::ModuleDialog>
             <super::ModuleDialog open=request_open title="请求详情".to_string()>
                 <section class="request-inspector" aria-live="polite">

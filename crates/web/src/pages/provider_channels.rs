@@ -145,16 +145,13 @@ fn ProviderCard(
             busy.set(false);
         });
     };
-    let remove = move |_| {
-        if busy.get_untracked() {
-            return;
-        }
+    let confirm_remove = RwSignal::new(false);
+    let confirm_remove_msg = Signal::derive(move || {
         let p = provider.get_value();
-        let message = format!("确定删除渠道「{}」及其 {} 个上游接入？将同步移除 Key、模型映射及相关授权和调用策略引用。调用与账务历史保留。",p.name,p.connection_ids.len());
-        if !web_sys::window()
-            .and_then(|w| w.confirm_with_message(&message).ok())
-            .unwrap_or(false)
-        {
+        format!("确定删除渠道「{}」及其 {} 个上游接入？将同步移除 Key、模型映射及相关授权和调用策略引用。调用与账务历史保留。", p.name, p.connection_ids.len())
+    });
+    let do_remove = Callback::new(move |()| {
+        if busy.get_untracked() {
             return;
         }
         busy.set(true);
@@ -165,11 +162,16 @@ fn ProviderCard(
                 Err(e) => {
                     ctx.note_err(&e);
                     error.set(e.message);
-
                 }
             }
             busy.set(false);
         });
+    });
+    let remove = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        confirm_remove.set(true);
     };
     view! {<section class="card provider-card"><header class="provider-heading"><div class="provider-record-identity"><h2>{provider.get_value().name}</h2><p class="muted small provider-url">{{let p=provider.get_value();if p.endpoint_mode=="local"{format!("本地服务 · {} 个 API 地址",p.base_urls.len())}else{p.base_url.unwrap_or_else(||"请设置 API URL".into())}}}</p><p class="muted small">{{let p=provider.get_value();let (enabled,public,_)=model_counts(&p.models);format!("启用 {enabled} / 已配置 {public} 个模型")}}</p>{let (_,_,hidden)=model_counts(&provider.get_value().models);(hidden>0).then(||view!{<p class="muted small">{format!("另有 {hidden} 个兼容别名")}</p>})}</div><span class=if provider.get_value().enabled{"tag ok"}else{"tag warn"}>{if provider.get_value().enabled{"渠道启用"}else{"渠道停用"}}</span><button type="button" class="ghost" disabled=move||busy.get() aria-expanded=move||open.get().to_string() on:click=move|_|{selected_detail.set(None);open.set(true);model_panels.update(|ids|{if open.get_untracked(){ids.insert(id);}else{ids.remove(&id);}});}>"管理模型"</button><button type="button" class="ghost" disabled=move||busy.get() aria-expanded=move||editing.get().to_string() on:click=move |_|{let p=provider.get_value();edited.set(p.name);enabled.set(p.enabled);edited_url.set(p.base_url.unwrap_or_default());edited_mode.set(p.endpoint_mode);strategy.set(p.key_strategy);switch_429.set(p.switch_on_429);switch_400.set(p.switch_on_400);error.set(String::new());editing.set(true);}>"编辑渠道"</button><button type="button" class="ghost danger" disabled=move||busy.get() on:click=remove>"删除渠道"</button></header>
     <super::ModuleDialog open=editing busy=busy title="编辑渠道".to_string()><div class="card-body"><form class="provider-edit" on:submit=save><div class="account-field"><label for=format!("provider-edit-{id}")>"服务商名称"</label><input id=format!("provider-edit-{id}") required=true maxlength="128" prop:value=edited on:input=move|e|edited.set(event_target_value(&e))/></div><label class="account-field"><span>"服务类型"</span><select prop:value=edited_mode on:change=move|e|edited_mode.set(event_target_value(&e))><option value="single">"在线服务：统一 API 地址"</option><option value="local">"本地服务：多个 API 地址"</option></select></label><Show when=move||edited_mode.get()=="single"><div class="account-field"><label for=format!("provider-url-{id}")>"API URL"</label><input id=format!("provider-url-{id}") type="url" required prop:value=edited_url on:input=move|e|edited_url.set(event_target_value(&e))/></div></Show><label class="account-field"><span>"上游Key使用策略"</span><select prop:value=strategy on:change=move|e|strategy.set(event_target_value(&e))><option value="ordered">"逐个切换（按优先顺序）"</option><option value="concurrent">"并发分配（优先低负载）"</option></select></label><div class="account-actions provider-switch-rules"><label class="account-check"><input type="checkbox" prop:checked=switch_429 on:change=move|e|switch_429.set(event_target_checked(&e))/>"429时切换Key"</label><label class="account-check"><input type="checkbox" prop:checked=switch_400 on:change=move|e|switch_400.set(event_target_checked(&e))/>"400时切换Key（按需开启）"</label></div><div class="account-actions provider-edit-actions"><label class="pick"><input type="checkbox" prop:checked=enabled on:change=move|e|enabled.set(event_target_checked(&e))/>"启用此服务商"</label><button type="submit" class="primary" disabled=move||busy.get()>"保存渠道"</button><button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|editing.set(false)>"取消"</button></div></form><p class="muted small">"停用整个服务商会停止其全部模型的路由，保留连接、密钥、授权和历史。"</p><Show when=move||!error.get().is_empty()><p class="banner bad" role="alert">{move||error.get()}</p></Show></div></super::ModuleDialog>
@@ -186,6 +188,7 @@ fn ProviderCard(
         view!{<div class="provider-access-view"><button type="button" class="ghost" on:click=move |_|selected_detail.set(None)>"返回模型列表"</button><h3>{format!("{model} · 用途与接入设置")}</h3>{presentation}<ModelAccessDetails ctx=ctx provider_id=id connections=model_connections(&channels.get_value(),id,&model) model=model/></div>}
     })}
     </div></Show></super::ModuleDialog>
+    <super::ConfirmDialog open=confirm_remove title="确认删除渠道".to_string() message=confirm_remove_msg confirm_label="确认删除" danger=true busy=busy on_confirm=do_remove/>
     <super::ModuleDialog open=connections_open title="诊断与分组".to_string()><p class="muted small">"查看各上游接入的模型、测试结果和服务商归属。测试只验证所选模型的一次请求，不代表整个 Key 的服务状态。"</p><Show when=move||connections_open.get()><super::channels::Connections ctx=ctx provider_id=id on_changed=reload providers=all_providers.get_value()/></Show></super::ModuleDialog></section>}
 }
 /// The main UI identifies model access by the operator's credential label, never storage IDs.

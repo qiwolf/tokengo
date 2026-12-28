@@ -367,23 +367,13 @@ pub fn KeyManager(
             busy.set(false);
         });
     };
-    let revoke = move |_| {
+    let revoke_confirm_open = RwSignal::new(false);
+    let do_revoke = Callback::new(move |()| {
         if busy.get_untracked() { return; }
         let Some(k) = selected.get_untracked() else {
             return;
         };
         let Some(id) = k["id"].as_i64() else { return };
-        if !web_sys::window()
-            .and_then(|w| {
-                w.confirm_with_message(
-                    "永久撤销此 API Key？使用它及其子密钥的客户端将无法继续调用，且不能恢复。",
-                )
-                .ok()
-            })
-            .unwrap_or(false)
-        {
-            return;
-        }
         let owner_id=owner.get_untracked();
         let token=generation.get_untracked();
         busy.set(true);
@@ -412,6 +402,10 @@ pub fn KeyManager(
             }
             busy.set(false);
         });
+    });
+    let revoke = move |_| {
+        if busy.get_untracked() || selected.get_untracked().is_none() { return; }
+        revoke_confirm_open.set(true);
     };
     view! {<Show when=move||!embedded||!editor_open.get()><section class="card key-manager"><header class="card-head"><h2>{if personal{"我的 API Key"}else{"用户的 API Key"}}</h2><div class="account-actions"><button type="button" class="primary" disabled=move||busy.get()||loading.get()||(!personal&&owner.get().is_none()) on:click=move |_|{reset();editor_open.set(true);}>"新建 API Key"</button><button type="button" class="ghost" disabled=move||busy.get()||loading.get() on:click=move |_|revision.update(|r|*r+=1)>"刷新"</button></div></header><div class="card-body">
     <Show when=move||personal><p class="muted small">{move||policy::budget_label(&user_budget.get())}</p><p class="muted small">"本地预算门限已取消；历史限额和冻结标记不再限制调用。最多32把活动 Key；已有密钥保留。"</p></Show>
@@ -449,6 +443,7 @@ pub fn KeyManager(
     <footer class="key-reveal-footer"><Show when=move||!revealed_key.get().is_empty()><button type="button" class="primary" disabled=move||busy.get() on:click=move |_|{let value=revealed_key.get_untracked();if value.is_empty(){return;}busy.set(true);tasks.spawn(async move{let copied=super::settings::copy_text(&value).await;reveal_note.set(key_copy_notice(copied).into());busy.set(false);});}>"复制 Key"</button></Show><button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|reveal_open.set(false)>"关闭并隐藏"</button></footer>
     </div>
     </super::ModuleDialog>
+    <super::ConfirmDialog open=revoke_confirm_open title="确认永久撤销 API Key".to_string() message=Signal::derive(|| "永久撤销此 API Key？使用它及其子密钥的客户端将无法继续调用，且不能恢复。".to_string()) confirm_label="确认永久撤销" danger=true busy=busy on_confirm=do_revoke/>
     <super::ModuleDialog open=delete_open busy=busy title="删除 API Key".to_string()>
     <p>{move||format!("确定删除“{}”？",delete_target.get().map(|k|key_label(&k,personal)).unwrap_or_default())}</p>
     <p class="account-help">"删除会永久撤销此 Key 并从日常列表移除，不能恢复；使用它及其子密钥的客户端将无法继续调用。调用历史、账务、审计及父子 Key 的安全约束保留。"</p>
