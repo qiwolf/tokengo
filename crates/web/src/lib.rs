@@ -182,6 +182,7 @@ impl Ctx {
     /// 切页并把当前页写进 URL 的 hash —— 刷新、前进、后退都还在这一页。
     pub fn go(&self, p: Page) {
         let p=p.for_account(self.is_root());
+        let prev=self.page.get_untracked();
         let menu_was_open=self.nav_open.get_untracked();
         self.page.set(p);
         self.toast.set(None);
@@ -189,7 +190,14 @@ impl Ctx {
         self.nav_open.set(false);
         if menu_was_open {if let Some(el)=web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id("console-main")).and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()){let _=el.focus();}}
         if let Some(w) = web_sys::window() {
-            let _ = w.location().set_hash(p.slug());
+            if p != prev {
+                w.scroll_to_with_x_and_y(0.0, 0.0);
+            }
+            let current_hash = w.location().hash().unwrap_or_default();
+            let current_slug = current_hash.trim_start_matches('#').trim_start_matches('/');
+            if current_slug != p.slug() {
+                let _ = w.location().set_hash(p.slug());
+            }
         }
     }
 
@@ -287,7 +295,7 @@ fn NavIcon(page: Page) -> impl IntoView {
 fn Shell(ctx: Ctx) -> impl IntoView {
     let busy=RwSignal::new(false);let logout_error=RwSignal::new(String::new());
     let logout=move |_| {if busy.get_untracked(){return;}busy.set(true);logout_error.set(String::new());leptos::task::spawn_local(async move{match account_api::logout().await {Ok(())=>{ctx.account.set(None);api::clear_token();ctx.nav_open.set(false);ctx.phase.set(Phase::Login);},Err(e)=>{ctx.note_err(&e);logout_error.set(format!("退出未完成，请重试：{}",e.message));}}busy.set(false);});};
-    view! {<div class="console-layout" on:keydown=move|ev|{if ev.key()=="Escape"{ctx.nav_open.set(false);if let Some(el)=web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id("console-menu")).and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()){let _=el.focus();}}}>
+    view! {<div class="console-layout" on:keydown=move|ev|{if ev.key()=="Escape" && ctx.nav_open.get_untracked(){ctx.nav_open.set(false);if let Some(el)=web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id("console-menu")).and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()){let _=el.focus();}}}>
         <a class="skip-link" href="#console-main" on:click=move|ev|{ev.prevent_default();if let Some(el)=web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id("console-main")).and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()){let _=el.focus();}}>"跳到主内容"</a>
         <header class="console-header"><span class="console-breadcrumb">"控制台"<span aria-hidden="true">"/"</span></span><span class="console-header-page">{move||ctx.page.get().title()}</span><span class="spacer"></span><button type="button" class="ghost console-theme" on:click=move|_|ctx.toggle_theme()>{move||if ctx.theme.get().is_light(){"切换深色"}else{"切换浅色"}}</button><button id="console-menu" type="button" class="ghost console-menu-toggle" aria-controls="console-nav" aria-expanded=move||ctx.nav_open.get().to_string() on:click=move|_|ctx.nav_open.update(|v|*v=!*v)>"菜单"</button></header>
         <aside id="console-nav" class="console-sidebar" class:is-open=move||ctx.nav_open.get()><button type="button" class="console-brand" on:click=move|_|ctx.go(if ctx.is_root(){Page::Overview}else{Page::Portal})><strong>"Token-Go"</strong><span>"私有网关"</span></button><div class="console-workspace"><span class="console-workspace-mark" aria-hidden="true">"Q"</span><span>"私有网关"</span></div><div class="console-nav-caption">{move||if ctx.is_root(){"网关管理"}else{"个人空间"}}</div><nav aria-label="主导航">{move||{let pages=Page::navigation(ctx.is_root());pages.iter().copied().map(|p|view!{<Show when=move||p==Page::SharedModels><div class="console-nav-caption console-nav-group">"系统管理"</div></Show><button type="button" class="console-nav-item" class:active=move||ctx.page.get()==p aria-current=move||if ctx.page.get()==p{Some("page")}else{None} on:click=move|_|ctx.go(p)><NavIcon page=p/><span>{p.title()}</span></button>}).collect_view()}}</nav>

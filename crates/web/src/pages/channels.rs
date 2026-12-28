@@ -1078,9 +1078,10 @@ pub fn Connections(
                 };
                 view! {
                     <div class="channel-editor">
-                            <div class="modal-head">
-                                <h2>{if editing { "编辑接入" } else { "新建上游接入" }}</h2>
+                            <div class="channel-editor-summary">
                                 <span class="muted small">
+                                    {if editing { "编辑已有上游接入" } else { "新建上游接入" }}
+                                    " · "
                                     {move || {
                                         let models = f_models.get().len();
                                         let headers = f_headers.get().len();
@@ -1646,15 +1647,17 @@ pub fn Connections(
                                 }}
                             </div>
 
-                            <div class="modal-foot">
-                                <Show when=move||!mutation_error.get().is_empty()><p class="banner bad" role="alert">{move||mutation_error.get()}</p></Show><button type="button" class="primary" disabled=move||mutating.get() on:click=save>"保存"</button>
+                            <div class="modal-foot module-dialog-actions">
+                                <Show when=move||!mutation_error.get().is_empty()><p class="banner bad" role="alert">{move||mutation_error.get()}</p></Show>
                                 {editing
                                     .then(|| {
                                         view! { <button type="button" class="ghost danger" disabled=move||mutating.get() on:click=clear_key>"清空密钥"</button> }
                                     })}
+                                <span class="spacer"></span>
                                 <button type="button" class="ghost" disabled=move||mutating.get() on:click=move |_| {form.set(Form::Closed);editor_open.set(false);}>
                                     "取消"
                                 </button>
+                                <button type="button" class="primary" disabled=move||mutating.get() on:click=save>"保存"</button>
                             </div>
                     </div>
                 }.into_any()

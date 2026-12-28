@@ -153,7 +153,7 @@
 .console-content .provider-model-mapping > .account-actions {
   margin:20px 0 0; display:flex; flex-direction:column; align-items:flex-end; gap:4px;
 }
-.console-layout .console-content .provider-model-mapping > .account-actions > button { min-height:28px; height:28px; font-size:11px; padding:0 4px; }
+.console-layout .console-content .provider-model-mapping > .account-actions > button { min-height:30px; height:30px; font-size:12px; padding:0 8px; }
 .console-content .provider-model-mapping > p,
 .console-content .provider-model-mapping > [role="group"] { grid-column:1 / -1; font-size:12px; margin:0; }
 .console-content .provider-model-mapping > [role="group"] { padding:12px; border-left:2px solid var(--bad); background:var(--bad-soft); }

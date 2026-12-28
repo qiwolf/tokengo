@@ -444,11 +444,11 @@ pub fn KeyManager(
     </div>
     </super::ModuleDialog>
     <super::ConfirmDialog open=revoke_confirm_open title="确认永久撤销 API Key".to_string() message=Signal::derive(|| "永久撤销此 API Key？使用它及其子密钥的客户端将无法继续调用，且不能恢复。".to_string()) confirm_label="确认永久撤销" danger=true busy=busy on_confirm=do_revoke/>
-    <super::ModuleDialog open=delete_open busy=busy title="删除 API Key".to_string()>
+    <super::ModuleDialog open=delete_open busy=busy title="删除 API Key".to_string() compact=true>
     <p>{move||format!("确定删除“{}”？",delete_target.get().map(|k|key_label(&k,personal)).unwrap_or_default())}</p>
     <p class="account-help">"删除会永久撤销此 Key 并从日常列表移除，不能恢复；使用它及其子密钥的客户端将无法继续调用。调用历史、账务、审计及父子 Key 的安全约束保留。"</p>
     <p role="alert">{move||delete_error.get()}</p>
-    <div class="account-actions"><button type="button" class="danger" disabled=move||busy.get() on:click=delete_key>{move||if busy.get(){"正在删除…"}else{"确认删除 Key"}}</button><button type="button" class="ghost" disabled=move||busy.get() on:click=move |_|delete_open.set(false)>"取消"</button></div>
+    <div class="module-dialog-actions"><button type="button" class="ghost" autofocus disabled=move||busy.get() on:click=move |_|delete_open.set(false)>"取消"</button><button type="button" class="danger" disabled=move||busy.get() on:click=delete_key>{move||if busy.get(){"正在删除…"}else{"确认删除 Key"}}</button></div>
     </super::ModuleDialog>}
 }
 

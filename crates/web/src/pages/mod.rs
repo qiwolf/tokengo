@@ -229,13 +229,20 @@ fn modal_recover_focus(id:&str) {
 /// Native dialogs retain Escape and launching-control restoration. Explicit Tab
 /// containment also covers nested dialogs and the browser focus-to-BODY boundary.
 #[component]
-pub fn ModuleDialog(open: RwSignal<bool>, title: String, #[prop(optional)] busy: Option<RwSignal<bool>>, children: Children) -> impl IntoView {
+pub fn ModuleDialog(
+    open: RwSignal<bool>,
+    title: String,
+    #[prop(optional)] busy: Option<RwSignal<bool>>,
+    #[prop(optional)] compact: bool,
+    children: Children,
+) -> impl IntoView {
     use wasm_bindgen::JsCast;
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let id = format!("module-dialog-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let title_id = format!("{id}-title");
     let effect_id = id.clone();
     let keyboard_id=id.clone();let focus_id=id.clone();
+    let dialog_class = if compact { "module-dialog module-dialog--sm console-content" } else { "module-dialog console-content" };
     Effect::new(move |_| {
         let wanted = open.get();
         if let Some(dialog) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(&effect_id)) {
@@ -248,7 +255,7 @@ pub fn ModuleDialog(open: RwSignal<bool>, title: String, #[prop(optional)] busy:
         }
     });
     view! {
-        <dialog id=id class="module-dialog console-content" aria-labelledby=title_id.clone()
+        <dialog id=id class=dialog_class aria-labelledby=title_id.clone()
             on:keydown=move |ev:web_sys::KeyboardEvent| {
                 if ev.key()!="Tab"||ev.alt_key()||ev.ctrl_key()||ev.meta_key(){return}
                 let Some(document)=web_sys::window().and_then(|w|w.document())else{return};
@@ -295,14 +302,14 @@ pub fn ConfirmDialog(
     on_confirm: Callback<()>,
 ) -> impl IntoView {
     let is_busy = move || busy.map(|b| b.get()).unwrap_or(false);
-    let confirm_class = if danger { "ghost danger" } else { "primary" };
+    let confirm_class = if danger { "danger" } else { "primary" };
     let label = confirm_label.unwrap_or("确认");
     view! {
-        <ModuleDialog open=open title=title busy=busy.unwrap_or_else(|| RwSignal::new(false))>
+        <ModuleDialog open=open title=title busy=busy.unwrap_or_else(|| RwSignal::new(false)) compact=true>
             <div class="account-form">
                 <p class="account-help" role="alert">{move || message.get()}</p>
-                <div class="account-actions">
-                    <button type="button" class="ghost" disabled=is_busy on:click=move |_| open.set(false)>"取消"</button>
+                <div class="module-dialog-actions">
+                    <button type="button" class="ghost" autofocus=danger disabled=is_busy on:click=move |_| open.set(false)>"取消"</button>
                     <button type="button" class=confirm_class disabled=is_busy on:click=move |_| {
                         if !is_busy() {
                             open.set(false);

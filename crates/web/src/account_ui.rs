@@ -216,7 +216,7 @@ fn SecurityResetForm(ctx: Ctx) -> impl IntoView {
                 <p class="muted">"疑似管理凭据泄露时，立即撤销全部 root 登录会话、兼容运维会话和运维令牌。普通修改密码不会撤销独立运维令牌。"</p>
                 <button type="button" class="ghost danger" on:click=move |_| open.set(true)>"重置管理会话与运维令牌"</button>
             </div>
-            <crate::pages::ModuleDialog open=open busy=busy title="确认安全重置".to_string()>
+            <crate::pages::ModuleDialog open=open busy=busy title="确认安全重置".to_string() compact=true>
                 <p id="security-reset-help">"此操作不可恢复：全部 root 浏览器会话、兼容运维会话和独立运维令牌将立即失效，当前会话也将退出。保留业务 VKey、Gateway Key 及业务数据。登录账号和密码不变；若怀疑密码泄露，请同时更改密码。"</p>
                 <form class="account-form" on:submit=submit aria-busy=move || busy.get().to_string()>
                     <div class="account-field"><label for="security-reset-password">"当前 root 密码"</label>

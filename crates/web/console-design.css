@@ -56,24 +56,27 @@ p {text-wrap:pretty;}
 .console-content .page-head-text p {font-size:12px;line-height:18px;color:var(--fg-2);}
 .console-content .page-head-actions {gap:8px;width:auto;flex-shrink:0;}
 .console-layout .console-content button {
-  min-height:32px;height:auto;max-width:100%;padding:4px 12px;
-  font-size:12px;line-height:22px;border-radius:6px;white-space:normal;
+  min-height:36px;height:auto;max-width:100%;padding:0 14px;
+  font-size:13px;line-height:20px;border-radius:6px;white-space:nowrap;
 }
 .console-layout .console-content button.primary {background:var(--btn-solid);border-color:transparent;color:var(--btn-solid-ink);font-weight:500;}
+.console-layout .console-content button.danger:not(.ghost) {background:var(--bad);border-color:transparent;color:var(--btn-solid-ink);font-weight:500;}
+.console-layout .console-content button.danger:not(.ghost):hover:not(:disabled) {filter:brightness(1.06);}
 .console-layout .console-content button.ghost:not(.primary),
 .console-layout .console-content button.chip {background:var(--surface);border:1px solid var(--line);color:var(--fg);box-shadow:none;}
-.console-layout .console-content button.ghost.danger {color:var(--bad);border-color:var(--line);background:none;}
+.console-layout .console-content button.ghost.danger {color:var(--bad);border-color:color-mix(in oklab, var(--bad) 38%, var(--line));background:none;}
+.console-layout .console-content button.ghost.danger:hover:not(:disabled) {background:var(--bad-soft);border-color:var(--bad);}
 .console-layout .console-content button.ghost:hover:not(:disabled) {background:var(--surface-2);border-color:var(--line-strong);}
 .console-layout .console-content button[aria-pressed="true"]:not(.password-toggle) {border-color:var(--accent);color:var(--accent);background:var(--accent-soft);box-shadow:none;}
-.console-layout .console-content :is(td,.chan-actions) button {min-height:28px;padding:2px 8px;font-size:12px;line-height:22px;}
-.console-layout .console-content .icon-btn {width:32px;height:32px;min-height:32px;padding:0;}
+.console-layout .console-content :is(td,.chan-actions) button {min-height:30px;padding:0 10px;font-size:12px;line-height:18px;white-space:nowrap;}
+.console-layout .console-content .icon-btn {width:36px;height:36px;min-height:36px;padding:0;}
 .console-content .account-field {gap:8px;margin-bottom:16px;}
 .console-content .account-field :is(label,span) {font-size:12px;}
 .console-content .account-field input:not([type="checkbox"]):not([type="radio"]),
 .console-content .account-field select,
 .console-content input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 .console-content select {
-  min-height:32px;height:32px;padding:4px 12px;font-size:12px;line-height:22px;
+  min-height:36px;height:36px;padding:4px 12px;font-size:13px;line-height:22px;
   border:1px solid var(--control-border);border-radius:6px;background-color:var(--surface);
   width:100%;box-sizing:border-box;font-family:inherit;color:var(--fg);
 }
@@ -105,15 +108,20 @@ p {text-wrap:pretty;}
 .console-content .empty {padding:24px 16px;border-radius:8px;font-size:12px;}
 .console-content .banner {border-radius:6px;font-size:12px;padding:12px;}
 .console-content .toolbar,.console-content .actions {gap:8px;}
-/* Native dialogs retain existing focus/escape behavior. Only header/body/footer geometry changes. */
+/* Native dialogs retain existing focus/escape behavior. Unified flex scroll container & size variants. */
+dialog:modal {overscroll-behavior:contain;}
+dialog::backdrop {overflow:hidden;overscroll-behavior:contain;}
 .console-content .module-dialog,.console-content.module-dialog,
 .console-content .provider-key-modal,.console-content.provider-key-modal {border-radius:12px;border:1px solid var(--line);box-shadow:var(--shadow-2);max-height:calc(100dvh - 64px);}
+.console-content .module-dialog[open],.console-content.module-dialog[open] {display:flex;flex-direction:column;overflow:hidden;}
+.console-content .module-dialog.module-dialog--sm,.console-content.module-dialog.module-dialog--sm {width:min(440px,calc(100% - 32px));}
 .console-content .module-dialog::backdrop,.console-content.module-dialog::backdrop,
 .console-content .provider-key-modal::backdrop,.console-content.provider-key-modal::backdrop {background:hsla(217,32%,15%,.36);backdrop-filter:none;}
-.console-content .module-dialog-header,.console-content .provider-key-modal-head {padding:20px 24px;gap:16px;background:var(--surface);}
-.console-content .module-dialog-header h2,.console-content .provider-key-modal-head h2 {font-size:18px;line-height:24px;}
-.console-content .module-dialog-body {padding:24px;}
-.console-content .module-dialog-actions {gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--line);}
+.console-content .module-dialog-header,.console-content .provider-key-modal-head {flex:0 0 auto;padding:18px 24px;gap:16px;background:var(--surface);}
+.console-content .module-dialog-header h2,.console-content .provider-key-modal-head h2 {font-size:17px;line-height:24px;}
+.console-content .module-dialog-body {flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:20px 24px 24px;}
+.console-content .module-dialog-actions {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line);}
+.console-content .channel-editor-summary {padding:0 0 12px;border-bottom:1px solid var(--line);margin-bottom:12px;}
 .console-content details>summary {min-height:32px;padding:8px 12px;font-size:12px;border-color:var(--line);background:var(--surface-2);}
 .console-content .policy-options {border-color:var(--line);}
 .console-content .policy-editor {gap:12px;margin-block:16px;}

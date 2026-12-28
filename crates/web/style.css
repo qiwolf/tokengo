@@ -2098,7 +2098,7 @@ dialog.provider-key-modal::backdrop { background:rgba(0,0,0,.6); }
 .route-policy-form fieldset > label.pick { display: flex; align-items: center; }
 .route-policy-form .form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
 .route-policy-form .form-grid > label { display: grid; gap: 8px; align-content: start; font-size: 14px; }
-.route-policy-form :is(input:not([type=checkbox]),select) { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 48px; }
+.route-policy-form :is(input:not([type=checkbox]),select) { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 36px; }
 .route-policy-form td .toolbar { flex-wrap: nowrap; gap: 8px; }
 .route-policy-form h3 { margin-block: 24px 12px; font-size: 16px; }
 .route-policy-form table { min-width: 0; }
@@ -2123,7 +2123,7 @@ dialog.provider-key-modal::backdrop { background:rgba(0,0,0,.6); }
  .table-wrap .provider-model-table :is(th,td):nth-child(7) { width:11%; }
 }
 .table-wrap .provider-model-table .model-state-actions { flex-wrap:wrap; gap:8px; }
-.table-wrap .provider-model-table button { flex-shrink:0; padding:10px 12px; white-space:nowrap; }
+.table-wrap .provider-model-table button { flex-shrink:0; white-space:nowrap; }
 
 /* Form rows align controls, rather than labels with their accumulated margins. */
 .provider-model-mapping { align-items:end; row-gap:12px; }

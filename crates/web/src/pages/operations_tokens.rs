@@ -187,7 +187,7 @@ pub fn OperationsTokens(ctx: Ctx) -> impl IntoView {
                 </Show>
                 {move || error.get().map(|e| view!{<p id="ops-create-error" class="banner bad" role="alert">{e}</p>})}
             </super::ModuleDialog>
-            <super::ModuleDialog open=revoke_open busy=busy title="撤销运维令牌".to_string()>
+            <super::ModuleDialog open=revoke_open busy=busy title="撤销运维令牌".to_string() compact=true>
                 <p>{move || selected.get().map(|t| format!("撤销「{}」后，使用它的智能体无法再发起运维请求。此操作不可恢复；已提交的操作不会回滚。", t.name)).unwrap_or_default()}</p>
                 {move || error.get().map(|e| view!{<p class="banner bad" role="alert">{e}</p>})}
                 <button type="button" class="ghost" disabled=move || busy.get() on:click=move |_| revoke_open.set(false)>"取消"</button>
