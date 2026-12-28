@@ -90,8 +90,7 @@ impl SecretBox {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, &hex_str)?;
-        set_owner_only(path)?;
+        write_owner_only(path, &hex_str)?;
         tracing::warn!(
             "首次启动，已生成主密钥 {}（权限 600）。**请单独备份它**：\
              丢了这把钥匙，已存的上游密钥全部解不开，只能重录。",
@@ -146,6 +145,33 @@ fn check_permissions(p: &Path) -> Result<(), CryptoError> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn write_owner_only(p: &Path, content: &str) -> Result<(), CryptoError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(p)?;
+    f.write_all(content.as_bytes())?;
+    f.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_owner_only(p: &Path, content: &str) -> Result<(), CryptoError> {
+    std::fs::write(p, content)?;
+    set_owner_only(p)
+}
+
+#[cfg(not(unix))]
+fn set_owner_only(_p: &Path) -> Result<(), CryptoError> {
+    Ok(())
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
 fn set_owner_only(p: &Path) -> Result<(), CryptoError> {
     use std::os::unix::fs::PermissionsExt;
     let mut perms = std::fs::metadata(p)?.permissions();

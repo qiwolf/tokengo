@@ -64,7 +64,7 @@ async fn bounded_job(channel:i64,id:&str,deadline:ClientDeadline)->Result<Job,St
     match select(read,timeout).await {Either::Left((result,_))=>result.map_err(|e|e.message),Either::Right(_)=>Err("已到总截止时间，正在请求取消；已产生用量不能撤销。".into())}
 }
 fn cancel_job(channel:i64,active:&Arc<Mutex<Option<String>>>){
-    if let Some(id)=active.lock().unwrap().take(){leptos::task::spawn_local(async move{let _=api::cancel(channel,&id).await;});}
+    if let Some(id)=active.lock().unwrap_or_else(|e|e.into_inner()).take(){leptos::task::spawn_local(async move{let _=api::cancel(channel,&id).await;});}
 }
 #[component]
 pub fn CompatibilityDiagnostics(ctx:Ctx,channel:i64,model:String)->impl IntoView {
@@ -82,61 +82,63 @@ pub fn CompatibilityDiagnostics(ctx:Ctx,channel:i64,model:String)->impl IntoView
     let model=StoredValue::new(model);
     let load=Callback::new(move|()|{
         if busy.get_untracked(){return}
-        let state=scope.get_value();state.lock().unwrap().invalidate();let ticket=state.lock().unwrap().begin().unwrap();
+        let state=scope.get_value();
+        state.lock().unwrap_or_else(|e|e.into_inner()).invalidate();
+        let Some(ticket)=state.lock().unwrap_or_else(|e|e.into_inner()).begin() else {return};
         loading.set(true);snapshot.set(None);result.set(None);error.set(String::new());note.set(String::new());
         let requested_model=model.get_value();
         leptos::task::spawn_local(async move {
             let response=api::read(channel,&requested_model).await;
-            if !state.lock().unwrap().finish(ticket){return}
+            if !state.lock().unwrap_or_else(|e|e.into_inner()).finish(ticket){return}
             loading.set(false);
             match response {Ok(data) if data.schema_version==1&&data.identity.channel_id==channel&&data.identity.model==requested_model=>{native.set(data.identity.native.first().cloned().unwrap_or_default());let previous=data.verification.clone().filter(|job|job.identity==data.identity);latest_inference.set(previous.clone());result.set(previous);snapshot.set(Some(data));},Ok(_)=>error.set("诊断版本不兼容，请刷新页面或联系管理员。".into()),Err(e)=>{ctx.note_err(&e);error.set(e.message);}}
         });
     });
     Effect::new(move|_|{
-        if !open.get(){scope.get_value().lock().unwrap().invalidate();cancel_job(channel,&active.get_value());busy.set(false);loading.set(false);}
+        if !open.get(){scope.get_value().lock().unwrap_or_else(|e|e.into_inner()).invalidate();cancel_job(channel,&active.get_value());busy.set(false);loading.set(false);}
     });
     let cleanup_scope=scope.get_value();let cleanup_active=active.get_value();
-    on_cleanup(move||{cleanup_scope.lock().unwrap().invalidate();cancel_job(channel,&cleanup_active);});
+    on_cleanup(move||{cleanup_scope.lock().unwrap_or_else(|e|e.into_inner()).invalidate();cancel_job(channel,&cleanup_active);});
     let verify=Callback::new(move|mode:&'static str|{
         if busy.get_untracked()||loading.get_untracked(){return}
         let Some(data)=snapshot.get_untracked()else{return};
         let selected=native.get_untracked();
         if !data.identity.native.contains(&selected){error.set("请先选择已声明的原生协议。".into());return}
-        let state=scope.get_value();let Some(ticket)=state.lock().unwrap().begin()else{return};
+        let state=scope.get_value();let Some(ticket)=state.lock().unwrap_or_else(|e|e.into_inner()).begin()else{return};
         busy.set(true);error.set(String::new());result.set(None);note.set("正在创建独立验证任务…总截止时间15秒。".into());
         let active=active.get_value();
         let local_deadline=ClientDeadline::starting_at(crate::now_ms());
         let deadline_scope=state.clone();let deadline_active=active.clone();
         leptos::task::spawn_local(async move {
             wait_ms(15_000).await;
-            let expired={let current=deadline_scope.lock().unwrap();current.accepts(ticket)&&current.busy};
-            if expired {deadline_scope.lock().unwrap().invalidate();cancel_job(channel,&deadline_active);busy.set(false);result.set(None);note.set(String::new());error.set("已到本次操作15秒总截止时间，已请求取消；上游已产生用量不能撤销。".into());}
+            let expired={let current=deadline_scope.lock().unwrap_or_else(|e|e.into_inner());current.accepts(ticket)&&current.busy};
+            if expired {deadline_scope.lock().unwrap_or_else(|e|e.into_inner()).invalidate();cancel_job(channel,&deadline_active);busy.set(false);result.set(None);note.set(String::new());error.set("已到本次操作15秒总截止时间，已请求取消；上游已产生用量不能撤销。".into());}
         });
         leptos::task::spawn_local(async move {
             match api::verify(channel,&data,mode,&selected).await {
                 Ok(mut job)=>{
-                    let current=state.lock().unwrap().accepts(ticket);
+                    let current=state.lock().unwrap_or_else(|e|e.into_inner()).accepts(ticket);
                     if !current{let _=api::cancel(channel,&job.id).await;return}
-                    if job.schema_version!=1||job.identity!=data.identity {let id=job.id.clone();leptos::task::spawn_local(async move{let _=api::cancel(channel,&id).await;});if !state.lock().unwrap().finish(ticket){return}busy.set(false);error.set("来源或模型版本已变化，请重新读取诊断。".into());return}
-                    *active.lock().unwrap()=Some(job.id.clone());
+                    if job.schema_version!=1||job.identity!=data.identity {let id=job.id.clone();leptos::task::spawn_local(async move{let _=api::cancel(channel,&id).await;});if !state.lock().unwrap_or_else(|e|e.into_inner()).finish(ticket){return}busy.set(false);error.set("来源或模型版本已变化，请重新读取诊断。".into());return}
+                    *active.lock().unwrap_or_else(|e|e.into_inner())=Some(job.id.clone());
                     note.set("验证进行中，可取消。取消不会撤销上游已产生的用量。".into());
                     while job.state=="running" {
-                        if !state.lock().unwrap().accepts(ticket){return}
+                        if !state.lock().unwrap_or_else(|e|e.into_inner()).accepts(ticket){return}
                         result.set(Some(job.clone()));
                         wait_ms(500).await;
-                        if !state.lock().unwrap().accepts(ticket){return}
+                        if !state.lock().unwrap_or_else(|e|e.into_inner()).accepts(ticket){return}
                         let response=bounded_job(channel,&job.id,local_deadline).await;
-                        if !state.lock().unwrap().accepts(ticket){return}
+                        if !state.lock().unwrap_or_else(|e|e.into_inner()).accepts(ticket){return}
                         match response {
                             Ok(next) if next.schema_version==1&&next.identity==data.identity=>job=next,
-                            Ok(_)=>{cancel_job(channel,&active);state.lock().unwrap().finish(ticket);busy.set(false);error.set("诊断身份已变化，旧结果不再展示。请重新读取。".into());return},
-                            Err(message)=>{cancel_job(channel,&active);state.lock().unwrap().finish(ticket);busy.set(false);error.set(message);return}
+                            Ok(_)=>{cancel_job(channel,&active);state.lock().unwrap_or_else(|e|e.into_inner()).finish(ticket);busy.set(false);error.set("诊断身份已变化，旧结果不再展示。请重新读取。".into());return},
+                            Err(message)=>{cancel_job(channel,&active);state.lock().unwrap_or_else(|e|e.into_inner()).finish(ticket);busy.set(false);error.set(message);return}
                         }
                     }
-                    if !state.lock().unwrap().finish(ticket){return}
-                    active.lock().unwrap().take();busy.set(false);note.set(String::new());if job.mode=="inference"{latest_inference.set(Some(job.clone()));}result.set(Some(job));
+                    if !state.lock().unwrap_or_else(|e|e.into_inner()).finish(ticket){return}
+                    active.lock().unwrap_or_else(|e|e.into_inner()).take();busy.set(false);note.set(String::new());if job.mode=="inference"{latest_inference.set(Some(job.clone()));}result.set(Some(job));
                 },
-                Err(e)=>{if !state.lock().unwrap().finish(ticket){return}busy.set(false);note.set(String::new());ctx.note_err(&e);error.set(e.message);}
+                Err(e)=>{if !state.lock().unwrap_or_else(|e|e.into_inner()).finish(ticket){return}busy.set(false);note.set(String::new());ctx.note_err(&e);error.set(e.message);}
             }
         });
     });

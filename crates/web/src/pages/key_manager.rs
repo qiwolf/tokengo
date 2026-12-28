@@ -142,8 +142,11 @@ pub fn KeyManager(
         tasks.spawn(async move {
             let path = if personal {
                 "/api/account/keys".into()
+            } else if let Some(owner_id) = id {
+                format!("/api/users/{owner_id}/keys")
             } else {
-                format!("/api/users/{}/keys", id.unwrap())
+                loading.set(false);
+                return;
             };
             match api::request("GET", &path, None).await {
                 Ok(v) => {
@@ -245,9 +248,13 @@ pub fn KeyManager(
             let path = if personal {
                 id.map(|i| format!("/api/account/keys/{i}"))
                     .unwrap_or_else(|| "/api/account/keys".into())
+            } else if let Some(i) = id {
+                format!("/api/vkeys/{i}")
+            } else if let Some(uid) = owner_id {
+                format!("/api/users/{uid}/keys")
             } else {
-                id.map(|i| format!("/api/vkeys/{i}"))
-                    .unwrap_or_else(|| format!("/api/users/{}/keys", owner_id.unwrap()))
+                busy.set(false);
+                return;
             };
             match api::request(
                 if id.is_some() { "PATCH" } else { "POST" },

@@ -47,14 +47,17 @@ impl LoginGate {
             };
         }
         lock.1.retain(|_, w| now - w.start < 300000);
-        if lock.0.count >= 120 || lock.1.len() >= 4096 {
-            return Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "login_throttled",
-                "登录尝试过多，请稍后重试",
-            ));
-        }
         let key = accounts::digest(name);
+        if !lock.1.contains_key(&key) && lock.1.len() >= 4096 {
+            if let Some(oldest) = lock
+                .1
+                .iter()
+                .min_by_key(|(_, w)| w.start)
+                .map(|(k, _)| k.clone())
+            {
+                lock.1.remove(&oldest);
+            }
+        }
         let w = lock.1.entry(key).or_insert(Window {
             start: now,
             count: 0,
@@ -67,7 +70,7 @@ impl LoginGate {
             ));
         }
         w.count += 1;
-        lock.0.count += 1;
+        lock.0.count = lock.0.count.saturating_add(1);
         Ok(())
     }
     pub(crate) fn success(&self, name: &str) {
@@ -823,5 +826,20 @@ mod operations_stepup_tests {
         let raw=accounts::create_session(&c,&credential).unwrap();
         let browser=Browser{credential,raw};assert!(browser.valid(&c).unwrap());
         accounts::revoke(&c,&browser.raw).unwrap();assert!(!browser.valid(&c).unwrap());
+    }
+
+    #[test]
+    fn login_gate_does_not_globally_lock_out_legitimate_users() {
+        let gate = LoginGate::default();
+        for i in 0..150 {
+            assert!(gate.check(&format!("attacker-{i}")).is_ok());
+        }
+        assert!(gate.check("admin").is_ok());
+        for _ in 0..9 {
+            assert!(gate.check("admin").is_ok());
+        }
+        let err = gate.check("admin").unwrap_err();
+        assert_eq!(err.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(err.kind, "login_throttled");
     }
 }

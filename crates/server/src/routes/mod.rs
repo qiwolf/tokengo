@@ -90,17 +90,25 @@ impl IntoResponse for ApiError {
 
 impl From<crate::db::DbError> for ApiError {
     fn from(e: crate::db::DbError) -> Self {
-        Self::internal(e.to_string())
+        match e {
+            crate::db::DbError::Sqlite(err) => {
+                tracing::error!("internal database error: {err}");
+                Self::internal("内部存储错误")
+            }
+            crate::db::DbError::Other(msg) => Self::internal(msg),
+        }
     }
 }
 
 impl From<crate::crypto::CryptoError> for ApiError {
     fn from(e: crate::crypto::CryptoError) -> Self {
-        Self::internal(e.to_string())
+        tracing::error!("internal crypto error: {e}");
+        Self::internal("内部加密错误")
     }
 }
 
 /// 客户端 IP。优先取反代填的转发头（对外入口是雷池 → Cloudflare，直连 IP 没意义）。
+/// 若配置了 `TOKENGO_TRUSTED_PROXIES`（逗号分隔的 IP 列表），仅在直连 `peer` 命中可信代理时采信转发头，否则直接返回 `peer`。
 pub fn client_ip(headers: &axum::http::HeaderMap) -> Option<String> {
     for h in ["x-forwarded-for", "x-real-ip"] {
         if let Some(v) = headers.get(h).and_then(|v| v.to_str().ok()) {
@@ -112,6 +120,29 @@ pub fn client_ip(headers: &axum::http::HeaderMap) -> Option<String> {
         }
     }
     None
+}
+
+pub fn client_ip_with_peer(
+    headers: &axum::http::HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+) -> Option<String> {
+    let peer_ip = peer.map(|p| p.ip().to_string());
+    if let Ok(raw) = std::env::var("TOKENGO_TRUSTED_PROXIES") {
+        let trusted: Vec<&str> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !trusted.is_empty() {
+            let is_trusted = peer_ip
+                .as_deref()
+                .is_some_and(|ip| trusted.iter().any(|t| *t == ip));
+            if !is_trusted {
+                return peer_ip;
+            }
+        }
+    }
+    client_ip(headers).or(peer_ip)
 }
 
 /// 暂未实现端点的统一响应：明确说"还没做"，并标出属于哪个阶段。
@@ -135,3 +166,34 @@ pub mod virtual_models;
 pub mod shared_virtual_models;
 
 pub mod provider_diagnostics;
+
+#[cfg(test)]
+mod audit_fix_tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    #[test]
+    fn sqlite_error_is_sanitized_while_other_is_preserved() {
+        let sqlite_err = ApiError::from(crate::db::DbError::Sqlite(rusqlite::Error::InvalidQuery));
+        assert_eq!(sqlite_err.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(sqlite_err.message, "内部存储错误");
+
+        let domain_err = ApiError::from(crate::db::DbError::Other("来源不存在".into()));
+        assert_eq!(domain_err.message, "来源不存在");
+    }
+
+    #[test]
+    fn client_ip_with_peer_respects_trusted_proxies() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        let untrusted = Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)), 4321));
+        let trusted = Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 4321));
+
+        std::env::set_var("TOKENGO_TRUSTED_PROXIES", "127.0.0.1,10.0.0.2");
+        assert_eq!(client_ip_with_peer(&headers, untrusted).as_deref(), Some("198.51.100.7"));
+        assert_eq!(client_ip_with_peer(&headers, trusted).as_deref(), Some("203.0.113.9"));
+        std::env::remove_var("TOKENGO_TRUSTED_PROXIES");
+
+        assert_eq!(client_ip_with_peer(&headers, untrusted).as_deref(), Some("203.0.113.9"));
+    }
+}

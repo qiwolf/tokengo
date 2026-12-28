@@ -77,7 +77,7 @@ pub(crate) fn thinking_modes_label(c: &ReasoningCapability) -> String {
 pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(optional)] label: Option<String>, #[prop(optional)] parent_busy:Option<RwSignal<bool>>) -> impl IntoView {
     let diagnostics_open = RwSignal::new(false);
     let lifecycle=Arc::new(Mutex::new(ReasoningEpoch::default()));
-    let cleanup=lifecycle.clone();on_cleanup(move||cleanup.lock().unwrap().dispose());
+    let cleanup=lifecycle.clone();on_cleanup(move||cleanup.lock().unwrap_or_else(|e|e.into_inner()).dispose());
     let load_lifecycle=lifecycle.clone();
     let model = StoredValue::new(model);
     let data = RwSignal::new(ReasoningCapability::default());
@@ -89,7 +89,7 @@ pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(opt
     let error = RwSignal::new(String::new());
     let message = RwSignal::new(String::new());
     let load=Callback::new(move|()| {
-        let epoch=load_lifecycle.clone();let Some(ticket)=epoch.lock().unwrap().begin()else{return};
+        let epoch=load_lifecycle.clone();let Some(ticket)=epoch.lock().unwrap_or_else(|e|e.into_inner()).begin()else{return};
         loaded.set(false);
         let Some(id)=channel else{return};
         // Resolve owner-bound values before yielding; the original component may
@@ -97,7 +97,7 @@ pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(opt
         let requested_model=model.get_value();
         leptos::task::spawn_local(async move {
             let response=api::channels().await;
-            if !epoch.lock().unwrap().accepts(ticket){return}
+            if !epoch.lock().unwrap_or_else(|e|e.into_inner()).accepts(ticket){return}
             match response {
                 Ok(rows)=>{
                     if let Some(m)=rows.into_iter().find(|c|c.id==id).and_then(|c|c.models.into_iter().find(|m|m.model==requested_model)) {
@@ -146,12 +146,12 @@ pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(opt
             error.set("默认档位已不在最终生效列表中，请重新选择默认值。".into());
             return;
         }
-        let epoch=save_lifecycle.clone();let Some(ticket)=epoch.lock().unwrap().begin()else{return};
+        let epoch=save_lifecycle.clone();let Some(ticket)=epoch.lock().unwrap_or_else(|e|e.into_inner()).begin()else{return};
         let body=json!({"model":model.get_value(),"manual_levels":levels,"manual_mode":if mode == "source" {None::<String>} else {Some(mode)},"default_effort":effort});
         busy.set(true);error.set(String::new());message.set(String::new());
         leptos::task::spawn_local(async move {
             let response=api::call("PUT",&format!("/api/channels/{id}/models/reasoning"),Some(body)).await;
-            if !epoch.lock().unwrap().accepts(ticket){return}
+            if !epoch.lock().unwrap_or_else(|e|e.into_inner()).accepts(ticket){return}
             busy.set(false);
             match response {Ok(_)=>{message.set("推理参数已保存，客户端显式参数仍优先。".into());load.run(());},Err(e)=>{error.set(e.message.clone());ctx.note_err(&e);}}
         });
@@ -159,11 +159,11 @@ pub fn ReasoningConfig(ctx: Ctx, channel: Option<i64>, model: String, #[prop(opt
     let refresh_lifecycle=lifecycle.clone();
     let refresh=move |_| {
         let Some(id)=channel else{return};if busy.get_untracked(){return}
-        let epoch=refresh_lifecycle.clone();let Some(ticket)=epoch.lock().unwrap().begin()else{return};
+        let epoch=refresh_lifecycle.clone();let Some(ticket)=epoch.lock().unwrap_or_else(|e|e.into_inner()).begin()else{return};
         busy.set(true);error.set(String::new());
         leptos::task::spawn_local(async move {
             let response=api::refresh_channel_metadata(id).await;
-            if !epoch.lock().unwrap().accepts(ticket){return}
+            if !epoch.lock().unwrap_or_else(|e|e.into_inner()).accepts(ticket){return}
             busy.set(false);
             match response {Ok(r) if r.ok=>{message.set("已从服务商更新模型信息；本次未调用模型。".into());load.run(());},Ok(r)=>error.set(r.note.unwrap_or_else(||"元数据获取失败，现有配置保留。".into())),Err(e)=>{error.set(e.message.clone());ctx.note_err(&e);}}
         });

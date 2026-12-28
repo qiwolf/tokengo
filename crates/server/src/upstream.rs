@@ -303,11 +303,23 @@ impl Upstream {
         uuid: &str,
         now_ms: i64,
     ) -> Result<(u16, String), ChannelFault> {
-        let r = self
+        let mut r = self
             .call(channel, secret, path, body, false, timeout, uuid, now_ms, None)
             .await?;
         let code = r.status().as_u16();
-        let text = r.text().await.unwrap_or_default();
+        let mut buf = Vec::new();
+        const MAX_PROBE_BYTES: usize = 1024 * 1024;
+        while let Ok(Some(chunk)) = r.chunk().await {
+            let remaining = MAX_PROBE_BYTES.saturating_sub(buf.len());
+            if remaining == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            if buf.len() >= MAX_PROBE_BYTES {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&buf);
         Ok((code, cap_chars(&text, 4000)))
     }
 

@@ -10,7 +10,7 @@ pub(crate) struct DiagnosticTarget { pub source_id:i64, pub model:String, pub ki
 static DIAGNOSTIC_TARGET: std::sync::Mutex<Option<DiagnosticTarget>>=std::sync::Mutex::new(None);
 /// A one-shot in-memory edit intent, never a saved probe or authorization grant.
 pub(crate) fn queue_diagnostic_target(source_id:i64,model:String,kind:String) {
-    *DIAGNOSTIC_TARGET.lock().unwrap()=Some(DiagnosticTarget{source_id,model,kind});
+    *DIAGNOSTIC_TARGET.lock().unwrap_or_else(|e|e.into_inner())=Some(DiagnosticTarget{source_id,model,kind});
 }
 fn diagnostic_draft(target:&DiagnosticTarget,channel:&Channel,meta:&Value,kinds:&BTreeMap<String,String>)->Result<Value,String> {
     if target.source_id!=channel.id || !channel.models.iter().any(|m|m.model==target.model) {return Err("诊断目标已变化，请重新选择实际来源与模型。".into())}
@@ -451,7 +451,7 @@ pub fn CustomProbes(ctx: Ctx) -> impl IntoView {
     let selected = RwSignal::new(None::<Value>);
     let draft = RwSignal::new(initial());
     let provider = RwSignal::new(String::new());
-    let requested=StoredValue::new(DIAGNOSTIC_TARGET.lock().unwrap().take());
+    let requested=StoredValue::new(DIAGNOSTIC_TARGET.lock().unwrap_or_else(|e|e.into_inner()).take());
     Effect::new(move |_| {
         if busy.get() || !channels_ready.get() || !probes_ready.get() {return}
         let Some(target)=requested.get_value() else{return};requested.set_value(None);

@@ -97,10 +97,39 @@ pub fn app(state: SharedState) -> Router {
         // 但它的压缩器每次要占约 6 MB 内存且不还给系统 —— 连发 5 次面板，
         // 进程常驻从 7.5 MB 涨到 **39.6 MB**（gzip 只到 9.6 MB，原样发到 8.8 MB）。
         // 512 MB 的容器里，30 MB 换 21 KB 不划算。
+        .layer(axum::middleware::from_fn(security_headers))
         .layer(axum::middleware::from_fn_with_state(state.clone(),routes::operations::middleware))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(routes::operations::transport_gate))
         .layer(axum::middleware::from_fn_with_state(state.clone(),passthrough::dispatch))
         .with_state(state)
+}
+
+async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{header, HeaderValue};
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    let is_html = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("text/html"));
+    if is_html {
+        headers
+            .entry(header::CONTENT_SECURITY_POLICY)
+            .or_insert(HeaderValue::from_static("frame-ancestors 'none'"));
+    }
+    resp
 }

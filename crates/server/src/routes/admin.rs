@@ -5,7 +5,7 @@
 //! Cookie写操作必须通过统一CSRF门，普通面板账号不能进入管理面。
 //! 除 `ping` / `auth/*` 外，**所有接口都要过会话门**。
 
-use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -69,11 +69,11 @@ fn router_inner() -> Router<SharedState> {
         // —— 无鉴权 ——
         .route("/ping", get(ping))
         .route("/auth/status", get(auth_status))
-        .route("/auth/setup", post(auth_setup).layer(axum::middleware::map_response(super::accounts::json_errors)))
-        .route("/auth/login", post(auth_login).layer(axum::middleware::map_response(super::accounts::json_errors)))
-        .route("/auth/logout", post(auth_logout).layer(axum::middleware::map_response(super::accounts::json_errors)))
+        .route("/auth/setup", post(auth_setup).layer(DefaultBodyLimit::max(8192)).layer(axum::middleware::map_response(super::accounts::json_errors)))
+        .route("/auth/login", post(auth_login).layer(DefaultBodyLimit::max(8192)).layer(axum::middleware::map_response(super::accounts::json_errors)))
+        .route("/auth/logout", post(auth_logout).layer(DefaultBodyLimit::max(8192)).layer(axum::middleware::map_response(super::accounts::json_errors)))
         // —— 需要登录 ——
-        .route("/auth/password", put(auth_change_password).layer(axum::middleware::map_response(super::accounts::json_errors)))
+        .route("/auth/password", put(auth_change_password).layer(DefaultBodyLimit::max(8192)).layer(axum::middleware::map_response(super::accounts::json_errors)))
         .route("/channels", get(channels_list).post(channels_create))
         .route("/channels/{id}", put(channels_update).delete(channels_delete))
         .route("/channels/{id}/secret", axum::routing::delete(channels_clear_secret))
@@ -202,11 +202,21 @@ async fn auth_setup(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     super::accounts::legacy_request_headers(&headers)?;
     crate::db::accounts::password(&body.password).map_err(|e|ApiError::bad_request(e.to_string()))?;
+    {
+        let conn = state.conn();
+        if sessions::has_panel_password(&conn)? {
+            return Err(ApiError::bad_request("口令已设置过，请走登录"));
+        }
+    }
+    let password_plain = body.password.clone();
+    let password_hash = tokio::task::spawn_blocking(move || sessions::hash_password(&password_plain))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
     let conn = state.conn();
     if sessions::has_panel_password(&conn)? {
         return Err(ApiError::bad_request("口令已设置过，请走登录"));
     }
-    sessions::set_panel_password(&conn, &body.password)?;
+    sessions::set_panel_hash(&conn, &password_hash)?;
 
     // 用户偏好：沿用惯用的短口令，不保留自动生成的长随机串。没传才自动生成。
     let (key, generated) = match body.gateway_key.as_deref() {
@@ -282,7 +292,7 @@ async fn auth_login(
         })
         || settings::get(&conn, settings::PANEL_PASSWORD_HASH)?.as_deref() != Some(hash.as_str())
     {
-        return Err(ApiError::unauthorized("口令不对"));
+        return Err(ApiError::unauthorized("账号或密码错误"));
     }
     state
         .panel_login_gate

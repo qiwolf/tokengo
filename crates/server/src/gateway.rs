@@ -3614,13 +3614,43 @@ fn validate_direct_vector_rows(kind: EndpointKind, body: &Value, output: &Value)
 /// `check_empty`：对话端点要顺手看一眼「它到底说没说话」。回了 200 但一句话没有的，
 /// 第四个返回值给出说明 —— 调用方拿它当**这条渠道的毛病**去重试/换渠道，而不是把空泡泡
 /// 原样丢给用户。
+const DEFAULT_MAX_UPSTREAM_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+fn max_upstream_body_bytes() -> usize {
+    std::env::var("TOKENGO_MAX_UPSTREAM_BODY_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_MAX_UPSTREAM_BODY_BYTES)
+}
+
+async fn read_bounded_bytes(mut response: reqwest::Response) -> Result<Bytes, String> {
+    let limit = max_upstream_body_bytes();
+    if let Some(len) = response.content_length() {
+        if len > limit as u64 {
+            return Err(format!("upstream response body exceeds limit ({limit} bytes)"));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        if e.is_timeout() {
+            "等待非流式完成超时（读取正文）".into()
+        } else {
+            format!("upstream body read failed: {e}")
+        }
+    })? {
+        if buf.len().saturating_add(chunk.len()) > limit {
+            return Err(format!("upstream response body exceeds limit ({limit} bytes)"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(buf))
+}
+
 #[allow(clippy::type_complexity)]
 async fn read_vector_body(response: reqwest::Response) -> Result<Bytes, String> {
-    // Use the same response capacity as a direct model call. Compatibility evidence
-    // must never impose an additional body cap on an otherwise valid model result.
-    response.bytes().await.map_err(|e| if e.is_timeout() {
-        "等待非流式完成超时（读取正文）".into()
-    } else { format!("upstream body read failed: {e}") })
+    // Use the same bounded response capacity as a direct model call.
+    read_bounded_bytes(response).await
 }
 
 async fn buffer_passthrough(
@@ -3635,7 +3665,7 @@ async fn buffer_passthrough(
 ) -> (Response, i64, i64, Option<String>, Usage) {
     let ctype = content_type(&resp);
     let bytes = match if vector.is_some() { read_vector_body(resp).await }
-        else { resp.bytes().await.map_err(|e| if e.is_timeout() { "等待非流式完成超时（读取正文）".into() } else { format!("upstream body read failed: {e}") }) } {
+        else { read_bounded_bytes(resp).await } {
         Ok(bytes) => bytes,
         Err(note) => return invalid_buffer(note),
     };

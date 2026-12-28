@@ -23,7 +23,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::Value;
 
-use super::{client_ip, ApiError};
+use super::{client_ip, client_ip_with_peer, ApiError};
 use crate::db::{channels, model_routes};
 use crate::model_specifications::{self, PublicSpecification};
 use crate::gateway::{self, EndpointKind, ForwardRequest};
@@ -128,7 +128,7 @@ async fn forward_native(
 ) -> Result<Response, ApiError> {
     let (model,value,stream) = parse_body(&body,endpoint)?;
     let explicit_session = explicit_session_id(&headers,&value,endpoint)?;
-    let client_ip = client_ip(&headers).or_else(||peer.map(|p|p.0.0.ip().to_string()));
+    let client_ip = client_ip_with_peer(&headers, peer.map(|p| p.0.0));
     gateway::forward(state,ForwardRequest {
         endpoint,model,body:value,stream,client_ip,session_namespace:key.namespace,
         auth:Some(key.auth),explicit_session,
@@ -149,7 +149,7 @@ async fn forward_tool(key:GatewayKey,state:SharedState,headers:HeaderMap,peer:Op
     let model=match map.get("model") {None=>default.to_string(),Some(Value::String(name)) if !name.trim().is_empty()&&name.len()<=256&&!name.chars().any(char::is_control)=>name.clone(),_=>return Err(ApiError::bad_request("Invalid tool route name"))};
     if model_routes::is_auto(&model) {return Err(ApiError::bad_request("Search and Fetch require an explicit tool route"));}
     crate::search_tools::normalize_request(endpoint.tool_kind().unwrap(),&value).map_err(ApiError::bad_request)?;
-    gateway::forward(state,ForwardRequest{endpoint,model,body:value,stream:false,client_ip:client_ip(&headers).or_else(||peer.map(|p|p.0.0.ip().to_string())),session_namespace:key.namespace,auth:Some(key.auth),explicit_session:None,user_agent:headers.get("user-agent").and_then(|v|v.to_str().ok()).map(str::to_string)}).await
+    gateway::forward(state,ForwardRequest{endpoint,model,body:value,stream:false,client_ip:client_ip_with_peer(&headers,peer.map(|p|p.0.0)),session_namespace:key.namespace,auth:Some(key.auth),explicit_session:None,user_agent:headers.get("user-agent").and_then(|v|v.to_str().ok()).map(str::to_string)}).await
 }
 async fn search(key:GatewayKey,State(state):State<SharedState>,headers:HeaderMap,peer:Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,body:axum::body::Bytes)->Result<Response,ApiError>{forward_tool(key,state,headers,peer,body,EndpointKind::Search).await}
 async fn fetch(key:GatewayKey,State(state):State<SharedState>,headers:HeaderMap,peer:Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,body:axum::body::Bytes)->Result<Response,ApiError>{forward_tool(key,state,headers,peer,body,EndpointKind::Fetch).await}
@@ -179,7 +179,7 @@ async fn chat_completions(
 ) -> Result<Response, ApiError> {
     let (model, value, stream) = parse_body(&body, EndpointKind::Chat)?;
     let explicit_session = explicit_session_id(&headers, &value, EndpointKind::Chat)?;
-    let ip_raw = client_ip(&headers).or_else(|| peer.map(|p|p.0.0.ip().to_string()));
+    let ip_raw = client_ip_with_peer(&headers, peer.map(|p| p.0.0));
     let ip = ip_raw.clone().unwrap_or_else(|| "未知来源".into());
     // 进来就记一条 debug：平常(只记 info)看不到，开 15 分钟 debug 就能看到每一发；
     // 失败的会走下面的 warn —— 用户排查时最常问的就是"这一发为什么没成"。
@@ -219,7 +219,7 @@ async fn embeddings(
 ) -> Result<Response, ApiError> {
     let (model, value, stream) = parse_body(&body, EndpointKind::Embeddings)?;
     let explicit_session = explicit_session_id(&headers, &value, EndpointKind::Embeddings)?;
-    let ip_raw = client_ip(&headers).or_else(|| peer.map(|p|p.0.0.ip().to_string()));
+    let ip_raw = client_ip_with_peer(&headers, peer.map(|p| p.0.0));
     let ip = ip_raw.clone().unwrap_or_else(|| "未知来源".into());
     // 进来就记一条 debug：平常(只记 info)看不到，开 15 分钟 debug 就能看到每一发；
     // 失败的会走下面的 warn —— 用户排查时最常问的就是"这一发为什么没成"。
@@ -259,7 +259,7 @@ async fn rerank(
 ) -> Result<Response, ApiError> {
     let (model, value, stream) = parse_body(&body, EndpointKind::Rerank)?;
     let explicit_session = explicit_session_id(&headers, &value, EndpointKind::Rerank)?;
-    let ip_raw = client_ip(&headers).or_else(|| peer.map(|p|p.0.0.ip().to_string()));
+    let ip_raw = client_ip_with_peer(&headers, peer.map(|p| p.0.0));
     let ip = ip_raw.clone().unwrap_or_else(|| "未知来源".into());
     // 进来就记一条 debug：平常(只记 info)看不到，开 15 分钟 debug 就能看到每一发；
     // 失败的会走下面的 warn —— 用户排查时最常问的就是"这一发为什么没成"。

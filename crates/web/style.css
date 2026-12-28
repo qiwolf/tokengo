@@ -149,7 +149,7 @@ pre.code-block { margin: 0; }
 }
 
 /* ---------- 4. 骨架：顶栏 + 内容 ---------- */
-.shell { min-height: 100vh; display: flex; flex-direction: column; }
+.shell { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 
 .topbar {
   position: sticky;
@@ -1108,6 +1108,7 @@ input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
 /* ---------- 14. 登录页 ---------- */
 .auth-wrap {
   min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 24px 16px;
