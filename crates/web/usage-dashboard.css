@@ -25,7 +25,7 @@
 .usage-bar-hit { fill:transparent; pointer-events:all; }
 .usage-bucket-guide { opacity:0; pointer-events:none; stroke:var(--fg-2); stroke-width:1; stroke-dasharray:4 4; vector-effect:non-scaling-stroke; }
 .usage-bar-input { fill:var(--accent); }
-.usage-bar-output { fill:var(--fg); }
+.usage-bar-output { fill:var(--warm, var(--fg)); }
 .usage-chart-bucket { cursor:pointer; outline:none; }
 .usage-chart-bucket:hover .usage-bucket-guide,.usage-chart-bucket:focus-visible .usage-bucket-guide { opacity:.5; }
 .usage-chart-bucket:focus-visible .usage-bar-hit { stroke:var(--accent); stroke-width:2; vector-effect:non-scaling-stroke; }
