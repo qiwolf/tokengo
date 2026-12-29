@@ -1,6 +1,8 @@
 # TokenGo
 
-**Current release [v0.34.0-qiwolf.44](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.44).** Introduces the Atelier Signal light/dark console theme (Warm Ceramic & Deep Obsidian-Ink surfaces, Cobalt-Indigo + Luminous Amber accents, KPI accent strips, and frosted glass header). [Release notes](docs/releases/v0.34.0-qiwolf.44.md)
+**Current release [v0.34.0-qiwolf.45](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.45).** Refines model management UX (inline `ⓘ` 5-field parameter popover, unambiguous enable/disable actions, compact drag-and-drop order modal with `PUT /api/model-order`), unified backdrop-dismiss for all dialogs, checkbox control alignment, and transient `GET` retry for panel polling. [Release notes](docs/releases/v0.34.0-qiwolf.45.md)
+
+**Previous release [v0.34.0-qiwolf.44](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.44).** Introduces the Atelier Signal light/dark console theme (Warm Ceramic & Deep Obsidian-Ink surfaces, Cobalt-Indigo + Luminous Amber accents, KPI accent strips, and frosted glass header). [Release notes](docs/releases/v0.34.0-qiwolf.44.md)
 
 **Previous release [v0.34.0-qiwolf.43](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.43).** Security & stability hardening (LoginGate DoS fix, upstream body caps, HTTP security headers, read-only WAL snapshot offload) and unified panel dialogs, button sizing, and navigation focus. [Release notes](docs/releases/v0.34.0-qiwolf.43.md)
 

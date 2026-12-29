@@ -1,6 +1,8 @@
 # TokenGo
 
-**当前版本 [v0.34.0-qiwolf.44](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.44)**。上线 Atelier Signal（智汇光栅）双主题视觉焕新，含暖瓷浅色/曜石深色、钴蓝+琥珀双核心色、KPI 顶部色条与毛玻璃顶栏。[版本说明](docs/releases/v0.34.0-qiwolf.44.md)
+**当前版本 [v0.34.0-qiwolf.45](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.45)**。优化模型管理交互（行内 `ⓘ` 精简 5 项核心参数、模型启停去歧义、紧凑拖动排序弹窗与 `PUT /api/model-order`）、全站弹窗点击外部关闭、勾选控件样式统一及面板 `GET` 瞬时断连重试。[版本说明](docs/releases/v0.34.0-qiwolf.45.md)
+
+**上一版本 [v0.34.0-qiwolf.44](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.44)**。上线 Atelier Signal（智汇光栅）双主题视觉焕新，含暖瓷浅色/曜石深色、钴蓝+琥珀双核心色、KPI 顶部色条与毛玻璃顶栏。[版本说明](docs/releases/v0.34.0-qiwolf.44.md)
 
 **上一版本 [v0.34.0-qiwolf.43](https://github.com/qiwolf/tokengo/releases/tag/v0.34.0-qiwolf.43)**。安全与稳定性加固（防登录全局 DoS、上游响应体上限、安全响应头、只读 WAL 快照卸载）并统一控制台弹窗、按钮与导航焦点逻辑。[版本说明](docs/releases/v0.34.0-qiwolf.43.md)
 
