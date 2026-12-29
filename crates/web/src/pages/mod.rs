@@ -227,6 +227,27 @@ fn modal_recover_focus(id:&str) {
     else if let Some(dialog)=dialog.dyn_ref::<web_sys::HtmlElement>(){let _=dialog.focus();}
 }
 /// Native dialogs retain Escape and launching-control restoration. Explicit Tab
+/// 判断点击事件是否落在原生 `<dialog>` 的外部遮罩层上（忽略键盘 0,0 触发及弹窗内部点击）。
+pub(crate) fn is_dialog_backdrop_click(ev: &web_sys::MouseEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    let Some(target) = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else {
+        return false;
+    };
+    let Some(current) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else {
+        return false;
+    };
+    if !target.is_same_node(Some(&current)) {
+        return false;
+    }
+    let x = ev.client_x() as f64;
+    let y = ev.client_y() as f64;
+    if x == 0.0 && y == 0.0 {
+        return false;
+    }
+    let rect = current.get_bounding_client_rect();
+    !(x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom())
+}
+
 /// containment also covers nested dialogs and the browser focus-to-BODY boundary.
 #[component]
 pub fn ModuleDialog(
@@ -247,6 +268,9 @@ pub fn ModuleDialog(
         let wanted = open.get();
         if let Some(dialog) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(&effect_id)) {
             if wanted != dialog.has_attribute("open") {
+                if wanted {
+                    let _ = dialog.set_attribute("closedby", "any");
+                }
                 let method = if wanted { "showModal" } else { "close" };
                 if let Ok(function) = js_sys::Reflect::get(dialog.as_ref(), &method.into()).and_then(|v| v.dyn_into::<js_sys::Function>()) {
                     let _ = function.call0(dialog.as_ref());
@@ -282,6 +306,7 @@ pub fn ModuleDialog(
                     modal_recover_focus(&id);
                 });
             }
+            on:click=move |ev: web_sys::MouseEvent| { if !busy.map(|s|s.get_untracked()).unwrap_or(false) && is_dialog_backdrop_click(&ev) { open.set(false); } }
             on:cancel=move |ev: web_sys::Event| { ev.prevent_default(); if !busy.map(|s|s.get_untracked()).unwrap_or(false) { open.set(false); } }
             on:close=move |_| { if open.get_untracked() { open.set(false); } }>
             <header class="module-dialog-header"><h2 id=title_id.clone()>{title}</h2><button type="button" class="ghost" autofocus disabled=move ||busy.map(|s|s.get()).unwrap_or(false) on:click=move |_|open.set(false)>"关闭"</button></header>

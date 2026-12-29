@@ -95,6 +95,9 @@ fn duration_subject(task:&str)->&'static str {match task{"video"=>"视频","asr"
 // return to the button that opened them without custom keyboard handlers.
 fn billing_dialog(id: &str, open: bool) {
     if let Some(dialog) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) {
+        if open {
+            let _ = dialog.set_attribute("closedby", "any");
+        }
         let method = if open { "showModal" } else { "close" };
         if let Ok(function) = js_sys::Reflect::get(dialog.as_ref(), &method.into()).and_then(|v| v.dyn_into::<js_sys::Function>()) {
             let _ = function.call0(dialog.as_ref());
@@ -105,7 +108,7 @@ fn billing_dialog(id: &str, open: bool) {
 #[component]
 fn BillingDialog(id: &'static str, title: &'static str, #[prop(optional)] busy: Option<RwSignal<bool>>, children: Children) -> impl IntoView {
     let title_id = format!("{id}-title");
-    view! {<dialog id=id class="module-dialog console-content" aria-labelledby=title_id.clone() on:cancel=move |ev: web_sys::Event|{if busy.is_some_and(|busy|busy.get_untracked()){ev.prevent_default();}}>
+    view! {<dialog id=id class="module-dialog console-content" aria-labelledby=title_id.clone() on:click=move |ev: web_sys::MouseEvent|{if !busy.is_some_and(|busy|busy.get_untracked()) && super::is_dialog_backdrop_click(&ev){billing_dialog(id,false);}} on:cancel=move |ev: web_sys::Event|{if busy.is_some_and(|busy|busy.get_untracked()){ev.prevent_default();}}>
         <header class="module-dialog-header"><h2 id=title_id.clone()>{title}</h2><button type="button" class="ghost" disabled=move||busy.is_some_and(|busy|busy.get()) on:click=move |_|{if !busy.is_some_and(|busy|busy.get_untracked()){billing_dialog(id,false);}}>"关闭"</button></header>
         <div class="module-dialog-body">{children()}</div>
     </dialog>}

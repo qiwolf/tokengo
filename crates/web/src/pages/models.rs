@@ -32,6 +32,35 @@ pub(crate) fn model_matches(r:&NameRoute,provider:&str,search:&str)->bool {
 }
 pub(crate) fn provider_options(routes:&[NameRoute])->Vec<String>{let mut labels=routes.iter().flat_map(source_labels).collect::<Vec<_>>();labels.sort();labels.dedup();labels}
 
+/// 将 `list` 中 `from` 位置的模型移动到 `to` 位置（拖动排序与上下微调共用）。
+pub(crate) fn reorder_item(list: &mut Vec<String>, from: usize, to: usize) {
+    if from < list.len() && to < list.len() && from != to {
+        let item = list.remove(from);
+        list.insert(to, item);
+    }
+}
+
+/// 用排序后的子集顺序替换全局顺序中对应槽位，保持其他分类模型的相对顺序不变。
+pub(crate) fn merge_subset_order(global: &[String], subset_before: &[String], subset_after: &[String]) -> Vec<String> {
+    let mut after_iter = subset_after.iter();
+    let mut merged = Vec::with_capacity(global.len().max(subset_after.len()));
+    for item in global {
+        if subset_before.iter().any(|s| s == item) {
+            if let Some(next) = after_iter.next() {
+                merged.push(next.clone());
+            }
+        } else {
+            merged.push(item.clone());
+        }
+    }
+    for rest in after_iter {
+        if !merged.iter().any(|x| x == rest) {
+            merged.push(rest.clone());
+        }
+    }
+    merged
+}
+
 
 /// Native modal dialogs keep expanded statistics out of the card grid and
 /// provide browser-managed focus, Escape dismissal and focus restoration.
@@ -40,6 +69,7 @@ fn show_model_details(id: &str, ctx: Ctx) {
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id(id))
         .and_then(|dialog| {
+            let _ = dialog.set_attribute("closedby", "any");
             js_sys::Reflect::get(dialog.as_ref(), &"showModal".into())
                 .ok()?
                 .dyn_into::<js_sys::Function>()
@@ -49,6 +79,20 @@ fn show_model_details(id: &str, ctx: Ctx) {
         });
     if opened.is_none() {
         ctx.say("无法打开模型详情，请刷新页面或更新浏览器。");
+    }
+}
+
+/// 点击详情抽屉外部遮罩区域时关闭弹窗（配合 `closedby="any"` 兼容旧版浏览器）。
+fn close_dialog_on_backdrop_click(ev: web_sys::MouseEvent) {
+    if !super::is_dialog_backdrop_click(&ev) {
+        return;
+    }
+    if let Some(current) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) {
+        if let Ok(close_fn) = js_sys::Reflect::get(current.as_ref(), &"close".into())
+            .and_then(|v| v.dyn_into::<js_sys::Function>())
+        {
+            let _ = close_fn.call0(current.as_ref());
+        }
     }
 }
 
@@ -342,16 +386,22 @@ pub fn Models(ctx:Ctx)->impl IntoView {
     let refresh_generation=RwSignal::new(0u64);
     let policy_message=RwSignal::new(String::new());
     let order=RwSignal::new(Vec::<String>::new());
-    let ordering=RwSignal::new(false);
+    let order_modal_open=RwSignal::new(false);
+    let order_saving=RwSignal::new(false);
+    let order_tab=RwSignal::new("chat".to_string());
+    let order_draft=RwSignal::new(Vec::<String>::new());
+    let dragging_name=RwSignal::new(Option::<String>::None);
+    let drag_over_name=RwSignal::new(Option::<String>::None);
     let routes=RwSignal::new(Vec::<NameRoute>::new());
     let auto=RwSignal::new(AutoRoutes::default());
     let chans=RwSignal::new(Vec::<Channel>::new());
     let busy=RwSignal::new(false);let err=RwSignal::new(None::<String>);
+    let poll_failures=RwSignal::new(0u32);
     let provider_filter=RwSignal::new(String::new());
     let visibility=RwSignal::new("enabled".to_string());let search=RwSignal::new(String::new());let tab=RwSignal::new("chat".to_string());
-    let sort_score=RwSignal::new(false);let updated=RwSignal::new(0i64);
+    let sort_mode=RwSignal::new("name".to_string());let updated=RwSignal::new(0i64);
     let refresh=move |manual:bool| {
-        if (!manual && busy.get_untracked()) || model_details_open() || auto_policy_open.get_untracked() || route_policy_open.get_untracked() {return;}
+        if (!manual && busy.get_untracked()) || model_details_open() || auto_policy_open.get_untracked() || route_policy_open.get_untracked() || order_modal_open.get_untracked() {return;}
         refresh_generation.update(|n| *n += 1);
         let generation=refresh_generation.get_untracked();
         let current=move || refresh_generation.get_untracked()==generation;
@@ -362,8 +412,8 @@ pub fn Models(ctx:Ctx)->impl IntoView {
             crate::page_tasks::parallel([
                 Box::pin(async move {
                     match api::model_routes().await {
-                        Ok(r)=>{if current() && !model_details_open(){routes.set(r.models);auto.set(r.auto);updated.set(r.now_ms);err.set(None);}},
-                        Err(e)=>{if current(){ctx.note_err(&e);err.set(Some(e.message));}}
+                        Ok(r)=>{if current() && !model_details_open(){routes.set(r.models);auto.set(r.auto);updated.set(r.now_ms);poll_failures.set(0);err.set(None);}},
+                        Err(e)=>{if current(){ctx.note_err(&e);let count=if e.status==0 && !manual && !routes.get_untracked().is_empty(){let n=poll_failures.get_untracked().saturating_add(1);poll_failures.set(n);n}else{poll_failures.set(2);2};if count>=2{err.set(Some(e.message));}}}
                     }
                 }) as crate::page_tasks::ReadTask,
                 Box::pin(async move {
@@ -382,7 +432,7 @@ pub fn Models(ctx:Ctx)->impl IntoView {
     let reload=move ||refresh(true);
     reload();
     let timer=crate::every(5000,move ||{
-        if crate::page_tasks::foreground() && !ordering.get_untracked() && !toggling.get_untracked() {
+        if crate::page_tasks::foreground() && !order_modal_open.get_untracked() && !toggling.get_untracked() {
             let pinned=web_sys::window().and_then(|w|w.document())
                 .and_then(|d|d.query_selector(".model-parameter-inline .model-parameter-panel:not([hidden])").ok().flatten()).is_some();
             if !pinned {refresh(false);}
@@ -400,7 +450,49 @@ pub fn Models(ctx:Ctx)->impl IntoView {
             policy_busy.set(false);
         });
     };
-    let move_model=move |name:String,up:bool|{tasks.spawn(async move {match api::move_model(&name,up).await {Ok(())=>reload(),Err(e)=>ctx.say(e.message)}});};
+    let open_order_modal=move ||{
+        let mut seed=order.get_untracked();
+        for r in routes.get_untracked() {
+            if !seed.iter().any(|n|n==&r.name) {
+                seed.push(r.name);
+            }
+        }
+        order_draft.set(seed);
+        order_tab.set(tab.get_untracked());
+        dragging_name.set(None);
+        drag_over_name.set(None);
+        auto_policy_open.set(false);
+        order_modal_open.set(true);
+    };
+    let move_draft_subset=move |tab_key:String,from:usize,to:usize|{
+        let all_routes=routes.get_untracked();
+        let current=order_draft.get_untracked();
+        let subset_before:Vec<String>=current.iter().filter(|name|{
+            all_routes.iter().find(|r|&r.name==*name)
+                .is_some_and(|r|model_visible_in(r,"enabled") && tab_of(purpose_kind(r))==tab_key)
+        }).cloned().collect();
+        let mut subset_after=subset_before.clone();
+        reorder_item(&mut subset_after,from,to);
+        order_draft.set(merge_subset_order(&current,&subset_before,&subset_after));
+    };
+    let save_order_modal=move |_|{
+        if order_saving.get_untracked(){return;}
+        let payload=order_draft.get_untracked();
+        order_saving.set(true);
+        tasks.spawn(async move {
+            match api::save_model_order(&payload).await {
+                Ok(saved)=>{
+                    order.set(saved);
+                    sort_mode.set("order".into());
+                    order_modal_open.set(false);
+                    ctx.say("模型排序已保存");
+                    reload();
+                },
+                Err(e)=>{ctx.note_err(&e);ctx.say(e.message);}
+            }
+            order_saving.set(false);
+        });
+    };
     let toggle_model=move |name:String,enabled:bool|{
         if toggling.get_untracked(){return;}
         toggling.set(true);
@@ -421,9 +513,9 @@ pub fn Models(ctx:Ctx)->impl IntoView {
         <div class="page model-observatory">
             <PageHead title="模型与路由" desc="汇总服务商中已启用且可路由的对外模型；推理档位作为参数，不另建模型名。"><button class="ghost" disabled=move ||busy.get() on:click=move |_|reload()>"刷新"</button></PageHead>
             {move ||err.get().map(|e|view!{<div class="banner bad">{e}</div>})}
-            <div class="toolbar"><super::model_specifications::ModelSpecifications ctx=ctx/><button type="button" class="ghost" aria-haspopup="dialog" on:click=move |_|auto_policy_open.set(true)>"自动选择与路由策略"</button><button type="button" class="ghost" aria-haspopup="dialog" on:click=move |_|route_policy_open.set(true)>"模型路由与回退约束"</button></div><super::ModuleDialog open=auto_policy_open busy=policy_busy title="自动选择与路由策略".to_string()><section class="route-spotlight">
+            <div class="toolbar"><super::model_specifications::ModelSpecifications ctx=ctx/><button type="button" class="ghost" aria-haspopup="dialog" on:click=move |_|auto_policy_open.set(true)>"自动选择与路由策略"</button><button type="button" class="ghost" aria-haspopup="dialog" on:click=move |_|open_order_modal()>"调整模型顺序"</button><button type="button" class="ghost" aria-haspopup="dialog" on:click=move |_|route_policy_open.set(true)>"模型路由与回退约束"</button></div><super::ModuleDialog open=auto_policy_open busy=policy_busy title="自动选择与路由策略".to_string()><section class="route-spotlight">
                 <div class="auto-header"><div class="route-spotlight-head"><h2>"自动选择模型"</h2><code>"auto"</code></div><div class="auto-header-actions">                    <label class="pick"><input type="checkbox" disabled=move||policy_busy.get()||!policy_ready.get() prop:checked=move ||policy.get().explore on:change=move |e|{let mut p=policy.get_untracked();p.explore=event_target_checked(&e);save_policy(p);}/>"允许 5% 请求探索其他候选"</label>
-                    <button disabled=move||policy_busy.get()||!policy_ready.get() on:click=move |_|{ordering.update(|v|*v=!*v);auto_policy_open.set(false);}>{move ||if ordering.get(){"结束排序"}else{"调整模型顺序"}}</button></div></div>
+                    <button type="button" disabled=move||policy_busy.get()||!policy_ready.get() on:click=move |_|open_order_modal()>"调整模型顺序"</button></div></div>
                 <p class="muted small">"客户端将模型名填写为 auto 时，网关会在下面的已接入模型中按所选策略选择，并在失败时尝试其他候选。这里配置的是跨模型自动选择；单个模型的上游 Key 顺序请使用“模型路由与回退约束”。显示的候选来自服务端实时状态，会随配置与可用性变化。"</p><div class="policy-controls">{[("sequence","顺序优先"),("balanced","轮流调用"),("fastest","速度优先"),("stable","稳定优先"),("idle","空闲优先")].into_iter().map(|(key,label)|view!{<button type="button" disabled=move||policy_busy.get()||!policy_ready.get() aria-pressed=move||policy.get().strategy==key class:active=move ||policy.get().strategy==key on:click=move |_|{let mut p=policy.get_untracked();p.strategy=key.into();save_policy(p);}>{label}</button>}).collect_view()}
 
                 </div>
@@ -438,19 +530,104 @@ pub fn Models(ctx:Ctx)->impl IntoView {
                 }}
                 <p role="status">{move||if policy_busy.get(){"正在保存自动选择策略…".into()}else if !policy_error.get().is_empty(){policy_error.get()}else if !policy_ready.get(){"正在读取自动选择策略…".into()}else{policy_message.get()}}</p>
             </section>
-            </super::ModuleDialog><Show when=move ||ordering.get()><div class="toolbar"><p>"使用列表中的上移、下移调整顺序。"</p><button type="button" class="primary" on:click=move |_|ordering.set(false)>"完成排序"</button></div></Show><div class="score-toolbar"><span>"服务商已配置模型"</span><span class="muted small">{move ||format!("更新 {}",fmt::ts_short(updated.get()))}</span></div>
+            </super::ModuleDialog>
+            <super::ModuleDialog open=order_modal_open busy=order_saving title="调整模型顺序".to_string()>
+                <div class="model-order-modal">
+                    <div class="model-order-tabs" role="tablist" aria-label="排序分类">{KIND_TABS.iter().map(|k|{
+                        let key=k.key; let title=k.title;
+                        view!{<button type="button" role="tab" class=move||format!("kind-tab{}",if order_tab.get()==key{" on"}else{""}) aria-selected=move||(order_tab.get()==key).to_string() on:click=move |_|order_tab.set(key.into())><span class="model-kind-title">{title}</span><span class="tab-n">{move||{
+                            let all=routes.get();
+                            all.iter().filter(|r|model_visible_in(r,"enabled") && tab_of(purpose_kind(r))==key).count()
+                        }}</span></button>}
+                    }).collect_view()}</div>
+                    <ol class="model-order-list" aria-label="模型顺序列表">{move||{
+                        let current_tab=order_tab.get();
+                        let all_routes=routes.get();
+                        let items:Vec<(String,String)>=order_draft.get().into_iter().filter_map(|name|{
+                            let r=all_routes.iter().find(|r|r.name==name)?;
+                            if model_visible_in(r,"enabled") && tab_of(purpose_kind(r))==current_tab {
+                                Some((r.name.clone(),model_title(r).to_string()))
+                            } else { None }
+                        }).collect();
+                        if items.is_empty() {
+                            return view!{<li class="model-order-empty">"当前分类暂无已启用的可排序模型"</li>}.into_any();
+                        }
+                        let total=items.len();
+                        let item_names:Vec<String>=items.iter().map(|(n,_)|n.clone()).collect();
+                        items.into_iter().enumerate().map(|(idx,(api_name,display_name))|{
+                            let tab_up=current_tab.clone();
+                            let tab_down=current_tab.clone();
+                            let tab_drop=current_tab.clone();
+                            let name_start=api_name.clone();
+                            let name_over=api_name.clone();
+                            let name_drop=api_name.clone();
+                            let name_dragging=api_name.clone();
+                            let name_drag_over=api_name.clone();
+                            let names_for_drop=item_names.clone();
+                            let show_api=display_name!=api_name;
+                            let is_first=idx==0;
+                            let is_last=idx+1>=total;
+                            let next_idx=(idx+1).min(total.saturating_sub(1));
+                            let prev_idx=idx.saturating_sub(1);
+                            view!{<li class="model-order-row"
+                                draggable="true"
+                                class:is-dragging=move||dragging_name.get().as_deref()==Some(name_dragging.as_str())
+                                class:is-drag-over=move||drag_over_name.get().as_deref()==Some(name_drag_over.as_str()) && dragging_name.get().as_deref()!=Some(name_drag_over.as_str())
+                                on:dragstart=move |ev: web_sys::DragEvent|{
+                                    dragging_name.set(Some(name_start.clone()));
+                                    if let Some(dt)=ev.data_transfer(){
+                                        dt.set_effect_allowed("move");
+                                        let _=dt.set_data("text/plain",&name_start);
+                                    }
+                                }
+                                on:dragover=move |ev: web_sys::DragEvent|{
+                                    ev.prevent_default();
+                                    drag_over_name.set(Some(name_over.clone()));
+                                }
+                                on:drop=move |ev: web_sys::DragEvent|{
+                                    ev.prevent_default();
+                                    if let Some(src)=dragging_name.get_untracked() {
+                                        if let (Some(from),Some(to))=(names_for_drop.iter().position(|n|n==&src),names_for_drop.iter().position(|n|n==&name_drop)) {
+                                            move_draft_subset(tab_drop.clone(),from,to);
+                                        }
+                                    }
+                                    dragging_name.set(None);
+                                    drag_over_name.set(None);
+                                }
+                                on:dragend=move |_|{dragging_name.set(None);drag_over_name.set(None);}>
+                                <span class="model-order-handle" title="拖动调整顺序" aria-hidden="true">"⋮⋮"</span>
+                                <span class="model-order-index">{idx + 1}</span>
+                                <span class="model-order-name" title=api_name.clone()>{display_name}{show_api.then(||view!{<code class="model-order-api">{api_name.clone()}</code>})}</span>
+                                <div class="model-order-arrows">
+                                    <button type="button" class="ghost model-order-btn" aria-label="上移" title="上移" disabled=move||is_first||order_saving.get() on:click=move |_|move_draft_subset(tab_up.clone(),idx,prev_idx)>"↑"</button>
+                                    <button type="button" class="ghost model-order-btn" aria-label="下移" title="下移" disabled=move||is_last||order_saving.get() on:click=move |_|move_draft_subset(tab_down.clone(),idx,next_idx)>"↓"</button>
+                                </div>
+                            </li>}
+                        }).collect_view().into_any()
+                    }}</ol>
+                    <div class="module-dialog-actions">
+                        <span class="muted small model-order-hint">"拖动行或点击上下箭头调整顺序，确认后生效并刷新主列表"</span>
+                        <button type="button" class="ghost" disabled=move||order_saving.get() on:click=move |_|order_modal_open.set(false)>"取消"</button>
+                        <button type="button" class="primary" disabled=move||order_saving.get() on:click=save_order_modal>{move||if order_saving.get(){"正在保存…"}else{"确认保存"}}</button>
+                    </div>
+                </div>
+            </super::ModuleDialog>
+            <div class="score-toolbar"><span>"服务商已配置模型"</span><span class="muted small">{move ||format!("更新 {}",fmt::ts_short(updated.get()))}</span></div>
             <nav class="kind-tabs" aria-label="模型用途分类">{KIND_TABS.iter().enumerate().map(|(i,k)|{let key=k.key;let title=k.title;view!{<button class=move ||format!("kind-tab{}",if tab.get()==key{" on"}else{""}) title=title aria-label=move ||format!("{}，{}个模型",title,tab_counts(&build_rows(&routes.get().into_iter().filter(|r|model_visible_in(r,&visibility.get())&&model_matches(r,&provider_filter.get(),&search.get())).collect::<Vec<_>>()))[i]) aria-pressed=move ||(tab.get()==key).to_string() on:click=move |_|tab.set(key.into())>{model_kind_icon(i)}<span class="model-kind-title">{k.title}</span><span class="tab-n">{move ||tab_counts(&build_rows(&routes.get().into_iter().filter(|r|model_visible_in(r,&visibility.get())&&model_matches(r,&provider_filter.get(),&search.get())).collect::<Vec<_>>()))[i]}</span></button>}}).collect_view()}</nav>
-            <div class="model-controls"><div class="model-filter-fields"><div class="model-filter-field"><label for="model-visibility">"显示"</label><select id="model-visibility" prop:value=visibility on:change=move|e|visibility.set(event_target_value(&e))><option value="enabled">"已启用"</option><option value="disabled">"已停用 / 无可用连接"</option><option value="hidden">"兼容隐藏"</option><option value="internal">"仅内部调用"</option><option value="all">"全部"</option></select></div><div class="model-filter-field"><label for="model-provider">"供应商"</label><select id="model-provider" prop:value=provider_filter on:change=move|e|provider_filter.set(event_target_value(&e))><option value="">"全部供应商"</option>{move||provider_options(&routes.get().into_iter().filter(|r|model_visible_in(r,&visibility.get())).collect::<Vec<_>>()).into_iter().map(|p|view!{<option value=p.clone()>{p.clone()}</option>}).collect_view()}</select></div></div><input type="search" placeholder="搜索展示名称、调用名或供应商" aria-label="搜索模型名称或供应商" prop:value=search on:input=move |e|search.set(event_target_value(&e))/><div class="model-sort-controls" role="group" aria-label="模型排序"><button type="button" title="按评分排序" aria-label="按评分" aria-pressed=move ||sort_score.get().to_string() class:active=move ||sort_score.get() on:click=move |_|sort_score.set(true)><svg class="model-sort-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z" /></svg><span class="model-sort-label">"按评分"</span></button><button type="button" title="按名称排序" aria-label="按名称" aria-pressed=move ||(!sort_score.get()).to_string() class:active=move ||!sort_score.get() on:click=move |_|sort_score.set(false)><svg class="model-sort-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 5-12 5 12M5 13h6M19 5v14m-3-3 3 3 3-3" /></svg><span class="model-sort-label">"按名称"</span></button></div></div>
+            <div class="model-controls"><div class="model-filter-fields"><div class="model-filter-field"><label for="model-visibility">"显示"</label><select id="model-visibility" prop:value=visibility on:change=move|e|visibility.set(event_target_value(&e))><option value="enabled">"已启用"</option><option value="disabled">"已停用 / 无可用连接"</option><option value="hidden">"兼容隐藏"</option><option value="internal">"仅内部调用"</option><option value="all">"全部"</option></select></div><div class="model-filter-field"><label for="model-provider">"供应商"</label><select id="model-provider" prop:value=provider_filter on:change=move|e|provider_filter.set(event_target_value(&e))><option value="">"全部供应商"</option>{move||provider_options(&routes.get().into_iter().filter(|r|model_visible_in(r,&visibility.get())).collect::<Vec<_>>()).into_iter().map(|p|view!{<option value=p.clone()>{p.clone()}</option>}).collect_view()}</select></div></div><input type="search" placeholder="搜索展示名称、调用名或供应商" aria-label="搜索模型名称或供应商" prop:value=search on:input=move |e|search.set(event_target_value(&e))/><div class="model-sort-controls" role="group" aria-label="模型排序"><button type="button" title="按自定义路由顺序排序" aria-label="按顺序" aria-pressed=move ||(sort_mode.get()=="order").to_string() class:active=move ||sort_mode.get()=="order" on:click=move |_|sort_mode.set("order".into())><svg class="model-sort-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10" /></svg><span class="model-sort-label">"按顺序"</span></button><button type="button" title="按评分排序" aria-label="按评分" aria-pressed=move ||(sort_mode.get()=="score").to_string() class:active=move ||sort_mode.get()=="score" on:click=move |_|sort_mode.set("score".into())><svg class="model-sort-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z" /></svg><span class="model-sort-label">"按评分"</span></button><button type="button" title="按名称排序" aria-label="按名称" aria-pressed=move ||(sort_mode.get()=="name").to_string() class:active=move ||sort_mode.get()=="name" on:click=move |_|sort_mode.set("name".into())><svg class="model-sort-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 5-12 5 12M5 13h6M19 5v14m-3-3 3 3 3-3" /></svg><span class="model-sort-label">"按名称"</span></button></div></div>
             <Show when=move || { visibility.get() == "enabled" && unavailable_enabled_count(&routes.get(), &tab.get(), &provider_filter.get(), &search.get()) > 0 }>
                 <div class="notice" role="status"><p>{move || format!("当前分类有 {} 个已启用模型暂无可用连接。请检查来源开关和该模型的路由范围。", unavailable_enabled_count(&routes.get(), &tab.get(), &provider_filter.get(), &search.get()))}</p><button type="button" class="ghost" on:click=move |_| visibility.set("disabled".into())>"查看无可用连接的模型"</button></div>
             </Show>
-            <div class="model-record-head" aria-hidden="true"><span>"模型与调用名"</span><span>"供应商 / 可用连接"</span><span>"全局状态"</span><span>"操作"</span></div><div class="score-model-list">{move ||{
+            <div class="model-record-head" aria-hidden="true"><span>"模型与调用名"</span><span>"供应商 / 可用连接"</span><span>"模型启停"</span><span>"操作"</span></div><div class="score-model-list">{move ||{
                 let needle=search.get().to_lowercase();let selected=tab.get();
                 let mut list:Vec<_>=routes.get().into_iter().filter(|r|model_visible_in(r,&visibility.get())&&tab_of(purpose_kind(r))==selected && model_matches(r,&provider_filter.get(),&needle)).collect();
-                if ordering.get(){let names=order.get();list.sort_by_key(|r|names.iter().position(|n|n==&r.name).unwrap_or(usize::MAX));}else if sort_score.get(){list.sort_by(|a,b|b.runtime.score.unwrap_or(-1.0).total_cmp(&a.runtime.score.unwrap_or(-1.0)).then(a.name.cmp(&b.name)));}else{list.sort_by(|a,b|a.name.cmp(&b.name));}
+                match sort_mode.get().as_str() {
+                    "order"=>{let names=order.get();list.sort_by_key(|r|names.iter().position(|n|n==&r.name).unwrap_or(usize::MAX));},
+                    "score"=>list.sort_by(|a,b|b.runtime.score.unwrap_or(-1.0).total_cmp(&a.runtime.score.unwrap_or(-1.0)).then(a.name.cmp(&b.name))),
+                    _=>list.sort_by(|a,b|a.name.cmp(&b.name)),
+                }
                 if list.is_empty(){return view!{<div class="model-empty">"当前分类暂无匹配模型"</div>}.into_any();}
                 list.into_iter().map(|r|{
-                    let reorder_name=r.name.clone();let reorder_down=r.name.clone();
                     let toggle_name=r.name.clone();let model_enabled=r.enabled;let undeclared=r.declared_by.is_empty();
                     let visible_name=r.name.clone();let s=r.runtime.clone();
                     let dialog_id=format!("model-details-{}",js_sys::encode_uri_component(&r.name));
@@ -465,10 +642,9 @@ pub fn Models(ctx:Ctx)->impl IntoView {
                     let catalog_label=purpose_label(&r).to_string();
                     let (context,context_title)=context_badge(&r);
 
-                    view!{<article class=if ordering.get(){"score-model score-model-ordering"}else{"score-model"}><header><div class="model-record-identity"><div class="model-title-row"><h2 title=r.name.clone()>{title.clone()}</h2><super::model_parameters::ModelParameters name=r.name.clone() parameters=r.model_parameters.clone() compact=true/></div><p class="muted small">"API 调用名："<code>{r.name.clone()}</code></p><div class="model-badges" title="完整能力信息可在详情中查看"><span class="tag">{catalog_label}</span><span class="tag" title="用途来源；仅说明已识别的用途，不代表图片或音频输入已经实测">{source}</span><span class="tag">{status}</span>{r.internal_only.then(||view!{<span class="tag">"仅内部调用"</span>})}<span class="tag" title=context_title>{context.clone()}</span>{r.can_see.then(||view!{<span class="tag vision" title="带图路由已启用；可能来自上游声明、人工设置或视觉实测，单凭此标记不能认定已实测">"可接图片"</span>})}{r.kind_conflict.then(||view!{<span class="tag warn">"类型冲突"</span>})}</div></div><div class="model-card-actions"><button class="model-toggle" disabled=move||toggling.get()||undeclared role="switch" aria-checked=if model_enabled{"true"}else{"false"} on:click=move |_|toggle_model(toggle_name.clone(),!model_enabled)>{if model_enabled{"全局已启用"}else{"全局已停用"}}</button></div></header>
+                    view!{<article class="score-model"><header><div class="model-record-identity"><div class="model-title-row"><h2 title=r.name.clone()>{title.clone()}</h2><super::model_parameters::ModelParameters name=r.name.clone() parameters=r.model_parameters.clone() compact=true/></div><p class="muted small">"API 调用名："<code>{r.name.clone()}</code></p><div class="model-badges" title="完整能力信息可在详情中查看"><span class="tag">{catalog_label}</span><span class="tag" title="用途来源；仅说明已识别的用途，不代表图片或音频输入已经实测">{source}</span><span class="tag">{status}</span>{r.internal_only.then(||view!{<span class="tag">"仅内部调用"</span>})}<span class="tag" title=context_title>{context.clone()}</span>{r.can_see.then(||view!{<span class="tag vision" title="带图路由已启用；可能来自上游声明、人工设置或视觉实测，单凭此标记不能认定已实测">"可接图片"</span>})}{r.kind_conflict.then(||view!{<span class="tag warn">"类型冲突"</span>})}</div></div><div class="model-card-actions"><button type="button" class="model-toggle" data-action=if model_enabled{"disable"}else{"enable"} disabled=move||toggling.get()||undeclared aria-label=format!("{}模型 {}",if model_enabled{"停用"}else{"启用"},r.name) title=if model_enabled{"当前已启用，点击停用此模型"}else{"当前已停用，点击启用此模型"} on:click=move |_|toggle_model(toggle_name.clone(),!model_enabled)>{if model_enabled{"停用"}else{"启用"}}</button></div></header>
                         <div class="model-status-row"><div class="model-cooling"><div class="model-supplier-summary" title=supplier_summary.clone()>{supplier_summary.clone()}</div><span class="muted small">{format!("{} 个可用连接",r.channels.len())}</span></div><button type="button" class="ghost" aria-haspopup="dialog" aria-controls=dialog_id.clone() on:click=move |_|show_model_details(&trigger_dialog,ctx)>"详情与统计"</button></div>
-                        {ordering.get().then(||view!{<div class="policy-controls"><button on:click=move |_|move_model(reorder_name.clone(),true)>"上移"</button><button on:click=move |_|move_model(reorder_down.clone(),false)>"下移"</button></div>})}
-                        <dialog class="compact-model-dialog model-detail-drawer" id=dialog_id.clone() aria-label=detail_title><div class="compact-model-dialog-head"><h2>{title}</h2><form method="dialog"><button type="submit" class="ghost" autofocus>"关闭"</button></form></div><div class="model-detail-grid">
+                        <dialog class="compact-model-dialog model-detail-drawer" id=dialog_id.clone() aria-label=detail_title on:click=close_dialog_on_backdrop_click><div class="compact-model-dialog-head"><h2>{title}</h2><form method="dialog"><button type="submit" class="ghost" autofocus>"关闭"</button></form></div><div class="model-detail-grid">
                             <section class="compact-model-statistics"><h3>"运行统计"</h3><div class="model-telemetry"><span><small>{confidence}</small><b>{score}</b></span><span><small>"成功率"</small><b>{if s.samples>0 {fmt::pct(s.successes,s.samples)}else{"—".into()}}</b></span><span><small>"成功平均耗时"</small><b>{s.avg_ms.map(fmt::dur).unwrap_or_else(||"—".into())}</b></span><span><small>"总调用"</small><b>{r.total_calls}</b></span></div></section>
                             <ModelPresentation ctx=ctx name=r.name.clone() display_name=r.display_name.clone() catalog_purpose=r.catalog_purpose.clone() dialog_id=dialog_id.clone() on_saved=Callback::new(move|_:()|reload())/><ModelAccess ctx=ctx name=r.name.clone() internal_only=r.internal_only/><section><h3>"展示与连接"</h3><p class="muted small">"兼容隐藏仅从模型清单和 auto 排除，有权用户仍可显式调用；仅内部调用会拒绝用户直调，全局停用则拒绝该逻辑名。"</p><button class="ghost" on:click=move|_|{let n=visible_name.clone();let close_id=visibility_dialog.clone();leptos::task::spawn_local(async move{let path=format!("/api/model-visibility?model={}",js_sys::encode_uri_component(&n));match crate::api::call("PUT",&path,Some(serde_json::json!({"visible":!r.visible}))).await{Ok(_)=>{if let Some(d)=web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id(&close_id)){if let Ok(f)=js_sys::Reflect::get(d.as_ref(),&"close".into()).and_then(|v|v.dyn_into::<js_sys::Function>()){let _=f.call0(d.as_ref());}}ctx.say("模型展示设置已保存");reload();},Err(e)=>ctx.say(e.message)}});}>{if r.visible{"设为兼容隐藏"}else{"恢复公开展示"}}</button>{r.declared_by.iter().map(|id|view!{<p>{channel_name(*id)}</p>}).collect_view()}</section><section><h3>"原生推理档位"</h3><p class="muted small">"以每条连接真实声明为准；客户端显式参数优先。"</p>{r.sources.iter().map(|s|{let cap=s.reasoning.clone().unwrap_or_default();view!{<p>{format!("{}：{}",s.provider_name.clone().unwrap_or_else(||"未分组".into()),super::model_reasoning::capability_label(&cap))}</p>}}).collect_view()}</section><section><h3>"累计调用"</h3><dl><div><dt>"总调用"</dt><dd>{r.total_calls}</dd></div><div><dt>"探索调用"</dt><dd>{r.exploration_count}</dd></div></dl></section>
                             <section><h3>"近2小时表现"</h3><dl><div><dt>"成功 / 失败"</dt><dd>{format!("{} / {}",s.successes,s.faults)}</dd></div><div><dt>"评分尝试数"</dt><dd>{s.samples}</dd></div><div><dt>"平均首字节"</dt><dd>{s.avg_first_byte_ms.map(fmt::dur).unwrap_or_else(||"未记录".into())}</dd></div><div><dt>"最近调用"</dt><dd>{s.last_at.map(fmt::ts).unwrap_or_else(||"无记录".into())}</dd></div></dl></section>
@@ -497,6 +673,21 @@ mod tests {
             routed: !chain.is_empty(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn reorder_and_merge_preserve_other_categories() {
+        let mut items = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+        reorder_item(&mut items, 3, 1);
+        assert_eq!(items, vec!["a", "d", "b", "c"]);
+
+        let global = vec!["chat1".into(), "emb1".into(), "chat2".into(), "chat3".into(), "rerank1".into()];
+        let before = vec!["chat1".into(), "chat2".into(), "chat3".into()];
+        let after = vec!["chat3".into(), "chat1".into(), "chat2".into()];
+        assert_eq!(
+            merge_subset_order(&global, &before, &after),
+            vec!["chat3", "emb1", "chat1", "chat2", "rerank1"]
+        );
     }
 
     #[test]

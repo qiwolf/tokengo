@@ -89,6 +89,7 @@ fn router_inner() -> Router<SharedState> {
         .route("/channels/{id}/move", post(channels_move))
         .route("/model-kinds", get(model_kinds_list))
         .route("/auto-policy", get(auto_policy_get).put(auto_policy_save))
+        .route("/model-order", put(model_order_save))
         .route("/model-order/move", post(model_order_move))
         .route("/model-enabled", put(model_enabled_save))
         .route("/channel-faults/retry", post(channel_fault_retry))
@@ -1422,6 +1423,11 @@ async fn model_enabled_save(_auth:ManagementAuth,State(state):State<SharedState>
 
 async fn auto_policy_get(_auth:ManagementAuth,State(state):State<SharedState>)->Result<Json<serde_json::Value>,ApiError>{let c=state.conn();Ok(Json(serde_json::json!({"policy":crate::db::policy::get(&c)?,"order":crate::db::policy::ordered(&c)?})))}
 async fn auto_policy_save(_auth:ManagementAuth,State(state):State<SharedState>,Json(body):Json<crate::db::policy::Policy>)->Result<Json<serde_json::Value>,ApiError>{let c=state.conn();crate::db::policy::save(&c,&body).map_err(|e|ApiError::bad_request(e.to_string()))?;Ok(Json(serde_json::json!({"ok":true})))}
+#[derive(Deserialize)]
+struct OrderSave {
+    order: Vec<String>,
+}
+async fn model_order_save(_auth:ManagementAuth,State(state):State<SharedState>,Json(body):Json<OrderSave>)->Result<Json<serde_json::Value>,ApiError>{let c=state.conn();let order=crate::db::policy::save_order(&c,&body.order)?;Ok(Json(serde_json::json!({"ok":true,"order":order})))}
 #[derive(Deserialize)]
 struct OrderMove {
     model: String,

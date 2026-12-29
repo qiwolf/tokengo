@@ -42,8 +42,19 @@ impl std::fmt::Display for ApiErr {
     }
 }
 
-/// 底层：发一个请求，返回解析后的 JSON。非 2xx 变 `ApiErr`。
-pub(crate) async fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value, ApiErr> {
+async fn sleep_ms(ms: i32) {
+    use wasm_bindgen::JsCast;
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(resolve.unchecked_ref(), ms);
+        } else {
+            let _ = resolve.call0(&wasm_bindgen::JsValue::UNDEFINED);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+fn build_request(method: &str, path: &str, body: Option<&Value>) -> Result<Request, ApiErr> {
     // 按方法名挑构造函数：gloo-net 的 `.method()` 要 http::Method 枚举，
     // 这里用它的快捷构造函数更直观，也不会把方法名写错
     let mut b = match method {
@@ -61,18 +72,38 @@ pub(crate) async fn call(method: &str, path: &str, body: Option<Value>) -> Resul
     };
     b = b.credentials(web_sys::RequestCredentials::SameOrigin);
     if method != "GET" { b = b.header("X-Tokengo-Panel", "1"); }
-    let req = match body {
+    match body {
         Some(v) => b
-            .json(&v)
-            .map_err(|e| ApiErr { status: 0, message: format!("请求体打包失败：{e}") })?,
+            .json(v)
+            .map_err(|e| ApiErr { status: 0, message: format!("请求体打包失败：{e}") }),
         None => b
             .build()
-            .map_err(|e| ApiErr { status: 0, message: format!("请求构造失败：{e}") })?,
+            .map_err(|e| ApiErr { status: 0, message: format!("请求构造失败：{e}") }),
+    }
+}
+
+/// 底层：发一个请求，返回解析后的 JSON。非 2xx 变 `ApiErr`。
+/// 幂等 `GET` 遇到瞬时传输断连（如 HTTP/2 空闲连接复用被对端关闭导致的 `Failed to fetch`）自动重试一次；
+/// 写请求不自动重试，避免重复提交。
+pub(crate) async fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value, ApiErr> {
+    let req = build_request(method, path, body.as_ref())?;
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(_first) if method == "GET" => {
+            sleep_ms(350).await;
+            let retry_req = build_request(method, path, body.as_ref())?;
+            retry_req.send().await.map_err(|e| ApiErr {
+                status: 0,
+                message: format!("连不上网关：{e}"),
+            })?
+        }
+        Err(e) => {
+            return Err(ApiErr {
+                status: 0,
+                message: format!("连不上网关：{e}"),
+            });
+        }
     };
-    let resp = req.send().await.map_err(|e| ApiErr {
-        status: 0,
-        message: format!("连不上网关：{e}"),
-    })?;
 
     let status = resp.status();
     // 先取文本再自己解析：出错时正文可能不是 JSON（比如网关被人接了别的东西），
@@ -424,6 +455,10 @@ pub async fn set_log_level(
 
 pub async fn auto_policy()->Result<crate::model::AutoPolicyResp,ApiErr>{typed("GET","/api/auto-policy",None).await}
 pub async fn save_auto_policy(policy:&crate::model::AutoPolicy)->Result<(),ApiErr>{call("PUT","/api/auto-policy",Some(json!(policy))).await.map(|_|())}
+pub async fn save_model_order(order:&[String])->Result<Vec<String>,ApiErr>{
+    let v=call("PUT","/api/model-order",Some(json!({"order":order}))).await?;
+    Ok(v["order"].as_array().map(|a|a.iter().filter_map(|x|x.as_str().map(String::from)).collect()).unwrap_or_else(||order.to_vec()))
+}
 pub async fn move_model(model:&str,up:bool)->Result<(),ApiErr>{call("POST","/api/model-order/move",Some(json!({"model":model,"up":up}))).await.map(|_|())}
 
 pub async fn context_capacity(channel:i64,model:&str,upstream:&str)->Result<Value,ApiErr>{

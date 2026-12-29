@@ -96,6 +96,21 @@
 .console-layout .console-content .score-model > .policy-controls > button {
   width:auto; min-height:32px; height:32px; padding:0 8px; font-size:12px; line-height:18px;
 }
+.console-layout .console-content .score-model > header .model-toggle {
+  min-width:56px; padding:0 12px;
+}
+.console-layout .console-content .score-model > header .model-toggle[data-action="disable"] {
+  color:var(--ink-2); background:var(--surface); border-color:var(--line);
+}
+.console-layout .console-content .score-model > header .model-toggle[data-action="disable"]:hover:not(:disabled) {
+  color:var(--bad); border-color:var(--bad); background:color-mix(in srgb, var(--bad) 6%, var(--surface));
+}
+.console-layout .console-content .score-model > header .model-toggle[data-action="enable"] {
+  color:var(--accent); border-color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.console-layout .console-content .score-model > header .model-toggle[data-action="enable"]:hover:not(:disabled) {
+  color:#fff; background:var(--accent); border-color:var(--accent);
+}
 .console-layout .console-content .score-model > .model-status-row > button {
   color:var(--accent); border-color:transparent; background:transparent;
 }

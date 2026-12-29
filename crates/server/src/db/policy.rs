@@ -15,6 +15,28 @@ pub fn ordered(c:&Connection)->Result<Vec<String>>{
 }
 pub fn sync_order(c:&Connection)->Result<()>{let names=ordered(c)?;settings::set(c,"auto_order",&serde_json::to_string(&names).unwrap())}
 pub fn move_model(c:&Connection,name:&str,up:bool)->Result<()>{let mut list=ordered(c)?;let Some(i)=list.iter().position(|n|norm(n)==norm(name)) else{return Err(super::DbError::Other("模型未勾选".into()));};let j=if up{i.saturating_sub(1)}else{(i+1).min(list.len()-1)};list.swap(i,j);settings::set(c,"auto_order",&serde_json::to_string(&list).unwrap())}
+/// 批量保存模型排序：只保留当前已勾选的模型（去重并规范化名称），未出现在提交列表中的模型按原相对顺序追加在后。
+pub fn save_order(c:&Connection,desired:&[String])->Result<Vec<String>>{
+ let current=ordered(c)?;
+ let mut merged=Vec::with_capacity(current.len());
+ for raw in desired {
+  let key=norm(raw);
+  if key.is_empty(){continue;}
+  if let Some(canonical)=current.iter().find(|n|norm(n)==key) {
+   if !merged.iter().any(|existing:&String|norm(existing)==key) {
+    merged.push(canonical.clone());
+   }
+  }
+ }
+ for existing in current {
+  let key=norm(&existing);
+  if !merged.iter().any(|n:&String|norm(n)==key) {
+   merged.push(existing);
+  }
+ }
+ settings::set(c,"auto_order",&serde_json::to_string(&merged).unwrap())?;
+ Ok(merged)
+}
 /// Names are already capability-filtered; time and random inputs are injected for testing.
 pub fn rank(c:&Connection,names:&mut Vec<String>,p:&Policy,seq:u64,draw:u64)->Result<Option<String>>{
  let order=ordered(c)?;names.sort_by_key(|n|order.iter().position(|x|norm(x)==norm(n)).unwrap_or(usize::MAX));
@@ -47,6 +69,7 @@ pub fn reset(c:&Connection,name:&str,id:Option<i64>)->Result<()>{c.execute("UPDA
  use super::*;
  fn fixture()->Connection{let c=crate::db::open_in_memory().unwrap();c.execute("INSERT INTO channels(name,base_url,enabled) VALUES('x','http://x',1)",[]).unwrap();for n in ["a","b","c"]{c.execute("INSERT INTO channel_models(channel_id,model_name) VALUES(1,?1)",[n]).unwrap();}c}
  #[test]fn sequence_is_persistent_and_balance_rotates(){let c=fixture();move_model(&c,"b",true).unwrap();let mut n=vec!["c".into(),"a".into(),"b".into()];rank(&c,&mut n,&Policy::default(),10,0).unwrap();assert_eq!(n,vec!["b","a","c"]);let p=Policy{strategy:"balanced".into(),explore:false};rank(&c,&mut n,&p,1,0).unwrap();assert_eq!(n,vec!["a","c","b"]);}
+ #[test]fn save_order_deduplicates_filters_unknown_and_preserves_omitted(){let c=fixture();let saved=save_order(&c,&["C".into(),"unknown".into(),"c".into(),"a".into()]).unwrap();assert_eq!(saved,vec!["c","a","b"]);assert_eq!(ordered(&c).unwrap(),vec!["c","a","b"]);}
  #[test]
  fn non_scoring_strategies_do_not_read_attempt_history() {
   let c=fixture();
