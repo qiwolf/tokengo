@@ -199,6 +199,101 @@ pub(crate) fn parameter_lines(p: &Value) -> Vec<(String, String)> {
     lines
 }
 
+pub(crate) fn compact_parameter_lines(p: &Value) -> Vec<(String, String)> {
+    let context = tokens(&p["context_window"]);
+
+    let max_input = if let Some(v) = positive(&p["max_input_tokens"]) {
+        format!("{v} Token")
+    } else {
+        let on = positive(&p["max_input_tokens"]["thinking_on"]);
+        let off = positive(&p["max_input_tokens"]["thinking_off"]);
+        match (on, off) {
+            (Some(a), Some(b)) if a == b => format!("{a} Token"),
+            (Some(a), Some(b)) => format!("{a} / {b} Token"),
+            (Some(a), None) | (None, Some(a)) => format!("{a} Token"),
+            (None, None) => positive(&p["source_limits"]["max_input_tokens"])
+                .or_else(|| positive(&p["admission_bounds"]["max_input_tokens"]))
+                .map(|v| format!("{v} Token"))
+                .unwrap_or_else(|| "未知".into()),
+        }
+    };
+
+    let mut outputs = Vec::new();
+    for output in p["output_parameters"].as_array().into_iter().flatten() {
+        if let Some(v) = positive(&output["max_tokens"]) {
+            if !outputs.contains(&v) { outputs.push(v); }
+        }
+    }
+    if outputs.is_empty() {
+        for field in ["max_output_tokens", "max_completion_tokens", "max_tokens"] {
+            for mode in ["thinking_on", "thinking_off"] {
+                if let Some(v) = positive(&p["output_limits"][field][mode]) {
+                    if !outputs.contains(&v) { outputs.push(v); }
+                }
+            }
+        }
+    }
+    if outputs.is_empty() {
+        if let Some(v) = positive(&p["source_limits"]["max_output_tokens"])
+            .or_else(|| positive(&p["admission_bounds"]["max_output_tokens"]))
+        {
+            outputs.push(v);
+        }
+    }
+    let max_output = if outputs.is_empty() {
+        "未知".into()
+    } else {
+        format!(
+            "{} Token",
+            outputs.into_iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" / ")
+        )
+    };
+
+    let reasoning = p["reasoning"]["levels"]
+        .as_array()
+        .map(|v| v.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" / "))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "未知".into());
+
+    let mut protocols = p["protocols"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    if protocols.is_empty() {
+        if let Some(protocol) = p["protocol"].as_str().filter(|s| !s.is_empty()) {
+            protocols.push(protocol);
+        }
+    }
+    let mut proto_labels = Vec::new();
+    for protocol in protocols {
+        let label = match protocol {
+            "chat" => "Chat Completions",
+            "responses" => "Responses",
+            "messages" => "Messages",
+            other => other,
+        };
+        if !proto_labels.contains(&label) {
+            proto_labels.push(label);
+        }
+    }
+    let protocol_text = if proto_labels.is_empty() {
+        "未知".into()
+    } else {
+        proto_labels.join(" / ")
+    };
+
+    vec![
+        ("上下文窗口".into(), context),
+        ("最大输入".into(), max_input),
+        ("最大输出".into(), max_output),
+        ("推理档位".into(), reasoning),
+        ("调用协议".into(), protocol_text),
+    ]
+}
+
 fn desktop_hover() -> bool {
     web_sys::window().and_then(|w|w.match_media("(hover: hover) and (pointer: fine) and (min-width: 641px)").ok().flatten()).is_some_and(|m|m.matches())
 }
@@ -229,8 +324,7 @@ pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=fa
     // Logical names may contain spaces/punctuation; an encoded ID keeps the
     // controls relationship unique without exposing any internal source ID.
     let panel_id = format!("model-parameters-{}", name.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>());
-    let lines = parameter_lines(&parameters);
-    let constraints = parameters["constraints"].as_array().map(|a|a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+    let lines = compact_parameter_lines(&parameters);
     view! {
         <div node_ref=root_ref class=if compact {"model-parameter-entry model-parameter-inline"}else{"model-parameter-entry"}
             on:mouseleave=move |_| { if !pinned.get_untracked() { open.set(false); } }
@@ -263,11 +357,7 @@ pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=fa
                 </button>
             </div>
             <div class="model-parameter-panel" id=panel_id role="region" aria-label=title tabindex="0" hidden=move ||!open.get()>
-                <p class="model-parameter-note">"用于客户端手工配置，参数单位分别标明。标称与声明值未经容量压测；输入和输出共同占用上下文；思考模式仅在模型支持时适用。"</p>
                 <dl>{lines.into_iter().map(|(label,value)|view!{<div><dt>{label}</dt><dd>{value}</dd></div>}).collect_view()}</dl>
-                {constraints.into_iter().map(|text|view!{<p class="model-parameter-note">{text}</p>}).collect_view()}
-                <p class="model-parameter-note">"API：GET /v1/models → model_parameters。客户端若忽略扩展字段，可按此处填写；未知项请向管理员确认。"</p>
-                <p class="model-parameter-note">"点击图标可固定显示，点击页面空白处或按 Esc 关闭。"</p>
             </div>
         </div>
     }
@@ -277,6 +367,27 @@ pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=fa
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn compact_parameter_lines_keeps_only_the_five_key_fields() {
+        let lines = compact_parameter_lines(&json!({
+            "context_window": 1050000,
+            "max_input_tokens": 922000,
+            "output_parameters": [{"field": "max_output_tokens", "max_tokens": 128000}],
+            "reasoning": {"levels": ["low", "medium", "high"]},
+            "protocols": ["responses", "chat"]
+        }));
+        assert_eq!(lines, vec![
+            ("上下文窗口".into(), "1050000 Token".into()),
+            ("最大输入".into(), "922000 Token".into()),
+            ("最大输出".into(), "128000 Token".into()),
+            ("推理档位".into(), "low / medium / high".into()),
+            ("调用协议".into(), "Responses / Chat Completions".into()),
+        ]);
+        let empty = compact_parameter_lines(&json!({}));
+        assert_eq!(empty.len(), 5);
+        assert!(empty.iter().all(|(_, v)| v == "未知"));
+    }
+
     #[test]
     fn manual_context_does_not_hide_a_smaller_source_window() {
         let lines=parameter_lines(&json!({"context_window":1050000,"context_limits":{"manual":1050000,"source_declared":500000}}));
