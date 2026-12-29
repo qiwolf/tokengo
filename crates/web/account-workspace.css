@@ -261,9 +261,30 @@
 .console-content .model-observatory .score-model-list { overflow: visible; }
 .model-observatory .score-model { position: relative; }
 .model-observatory .score-model:has(.model-parameter-panel:not([hidden])) { z-index: 30; }
-.model-observatory .model-parameter-inline { position: static; border: 0; background: transparent; }
-.model-observatory .model-parameter-inline .model-parameter-heading { padding: 0; }
-.model-observatory .model-parameter-inline .model-parameter-panel { position: absolute; top: calc(100% - 4px); left: auto; right: 16px; width: min(36rem, calc(100% - 32px)); box-sizing: border-box; max-height: min(36rem, 65dvh); overflow: auto; border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow-2); }
+.console-content .score-model .model-title-row { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; margin: 0 0 4px; }
+.console-content .score-model .model-title-row > h2 { margin: 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.model-observatory .model-parameter-inline { position: relative; border: 0; background: transparent; display: inline-flex; align-items: center; height: 20px; }
+.model-observatory .model-parameter-inline .model-parameter-heading { padding: 0; gap: 0; display: inline-flex; align-items: center; height: 20px; }
+.console-layout .console-content .model-parameter-inline .model-parameter-icon-only {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 20px; width: 20px; min-height: 20px; height: 20px; padding: 0; margin: 0;
+  border: 0; border-radius: 999px; background: transparent; color: var(--fg-3);
+  font-size: 13px; line-height: 1; box-shadow: none;
+}
+.console-layout .console-content .model-parameter-inline .model-parameter-icon-only > span {
+  display: inline-flex; align-items: center; justify-content: center;
+  line-height: 1; transform: translateY(-0.5px);
+}
+.console-layout .console-content .model-parameter-inline .model-parameter-icon-only:hover,
+.console-layout .console-content .model-parameter-inline .model-parameter-icon-only.is-pinned {
+  color: var(--accent); background: var(--accent-soft);
+}
+@media (max-width: 768px) {
+  .console-layout .console-content .model-parameter-inline .model-parameter-icon-only {
+    min-width: 32px; width: 32px; min-height: 32px; height: 32px;
+  }
+}
+.model-observatory .model-parameter-inline .model-parameter-panel { position: absolute; top: 100%; left: 0; right: auto; width: min(32rem, calc(100vw - 48px)); box-sizing: border-box; max-height: min(36rem, 65dvh); overflow: auto; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-2); }
 
 .console-content .portal-model-parameters > summary { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 12px 16px; cursor: pointer; list-style: none; }
 .portal-model-parameters > summary::-webkit-details-marker { display: none; }

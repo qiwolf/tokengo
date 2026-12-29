@@ -207,12 +207,24 @@ fn desktop_hover() -> bool {
 pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=false)] compact: bool) -> impl IntoView {
     let open = RwSignal::new(false);
     let pinned = RwSignal::new(false);
-    let focused = RwSignal::new(false);
     let hover_dismissed = RwSignal::new(false);
+    let root_ref = NodeRef::<leptos::html::Div>::new();
     let escape = leptos::leptos_dom::helpers::window_event_listener(leptos::ev::keydown, move |e| {
         if e.key()=="Escape" && open.get_untracked() { pinned.set(false); hover_dismissed.set(true); open.set(false); }
     });
-    on_cleanup(move ||escape.remove());
+    let outside = leptos::leptos_dom::helpers::window_event_listener(leptos::ev::mousedown, move |e| {
+        if !open.get_untracked() { return; }
+        let inside = root_ref.get_untracked().is_some_and(|root| {
+            let root_node: &web_sys::Node = root.as_ref();
+            e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()).is_some_and(|t| root_node.contains(Some(&t)))
+        });
+        if !inside {
+            pinned.set(false);
+            hover_dismissed.set(false);
+            open.set(false);
+        }
+    });
+    on_cleanup(move || { escape.remove(); outside.remove(); });
     let title = format!("{name} 的模型参数");
     // Logical names may contain spaces/punctuation; an encoded ID keeps the
     // controls relationship unique without exposing any internal source ID.
@@ -220,16 +232,19 @@ pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=fa
     let lines = parameter_lines(&parameters);
     let constraints = parameters["constraints"].as_array().map(|a|a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
     view! {
-        <div class=if compact {"model-parameter-entry model-parameter-inline"}else{"model-parameter-entry"} on:mouseleave=move |_| { if !pinned.get_untracked() && !focused.get_untracked() { open.set(false); } }
-            on:focusin=move |_| { focused.set(true); hover_dismissed.set(false); if desktop_hover() { open.set(true); } }
+        <div node_ref=root_ref class=if compact {"model-parameter-entry model-parameter-inline"}else{"model-parameter-entry"}
+            on:mouseleave=move |_| { if !pinned.get_untracked() { open.set(false); } }
             on:focusout=move |e| {
                 let inside = e.current_target().and_then(|root|root.dyn_into::<web_sys::Node>().ok()).is_some_and(|root|
                     e.related_target().and_then(|next|next.dyn_into::<web_sys::Node>().ok()).is_some_and(|next|root.contains(Some(&next))));
-                focused.set(inside);
                 if !inside && !pinned.get_untracked() { open.set(false); }
             }>
             <div class="model-parameter-heading">{(!compact).then(||view!{<code>{name}</code>})}
-                <button type="button" class="model-parameter-trigger ghost" aria-label=title.clone() aria-controls=panel_id.clone()
+                <button type="button"
+                    class=if compact {"model-parameter-trigger model-parameter-icon-only"}else{"model-parameter-trigger ghost"}
+                    class:is-pinned=move || pinned.get()
+                    aria-label=title.clone() aria-controls=panel_id.clone()
+                    title="悬停查看参数，点击固定显示"
                     aria-expanded=move ||open.get().to_string()
                     on:mouseenter=move |_| { if desktop_hover() && !hover_dismissed.get_untracked() { open.set(true); } }
                     on:mousemove=move |e| {
@@ -237,8 +252,14 @@ pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=fa
                         // dismissal; only an actual pointer move can reopen it.
                         if desktop_hover() && (e.movement_x()!=0 || e.movement_y()!=0) { hover_dismissed.set(false); open.set(true); }
                     }
-                    on:click=move |_| { let next=!pinned.get_untracked(); pinned.set(next); hover_dismissed.set(!next); open.set(next); }>
-                    <span aria-hidden="true">"ⓘ"</span><span>"参数"</span>
+                    on:click=move |e| {
+                        e.stop_propagation();
+                        let next = !pinned.get_untracked();
+                        pinned.set(next);
+                        hover_dismissed.set(!next);
+                        open.set(next);
+                    }>
+                    <span aria-hidden="true">"ⓘ"</span>{(!compact).then(||view!{<span>"参数"</span>})}
                 </button>
             </div>
             <div class="model-parameter-panel" id=panel_id role="region" aria-label=title tabindex="0" hidden=move ||!open.get()>
@@ -246,7 +267,7 @@ pub(crate) fn ModelParameters(name: String, parameters: Value, #[prop(default=fa
                 <dl>{lines.into_iter().map(|(label,value)|view!{<div><dt>{label}</dt><dd>{value}</dd></div>}).collect_view()}</dl>
                 {constraints.into_iter().map(|text|view!{<p class="model-parameter-note">{text}</p>}).collect_view()}
                 <p class="model-parameter-note">"API：GET /v1/models → model_parameters。客户端若忽略扩展字段，可按此处填写；未知项请向管理员确认。"</p>
-                <p class="model-parameter-note">"点击参数可固定或关闭；按 Esc 关闭。"</p>
+                <p class="model-parameter-note">"点击图标可固定显示，点击页面空白处或按 Esc 关闭。"</p>
             </div>
         </div>
     }
