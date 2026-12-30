@@ -191,6 +191,7 @@ if __name__ == "__main__":
 | GET | `/api/model-kinds` |
 | GET | `/api/auto-policy` |
 | PUT | `/api/auto-policy` |
+| PUT | `/api/model-order` |
 | POST | `/api/model-order/move` |
 | PUT | `/api/model-enabled` |
 | POST | `/api/channel-faults/retry` |
